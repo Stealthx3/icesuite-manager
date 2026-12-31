@@ -56,7 +56,7 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
 2. **Take the lock for this app,** held until step 9, so two installs of one app can't overlap.
 3. **Look at what is there now,** for this user and for all users, in the 64- and 32-bit lists: present or not, version,
    folder, and when the entry last changed. **Refuse if a list couldn't be read,** and if the app is installed for all users. If it is open, ask the person to
-   close it.
+   close it. If Windows can't say whether it is open, refuse; an entry whose folder is gone may pass.
 4. **Make a private folder** in the manager's own data folder, named `run-` and 32 random hex digits. It has two folders:
    `setup` for the installer and nothing else, and `temp` for what the installer unpacks. Copy the download in, checking
    that neither is a link.
@@ -72,7 +72,9 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
    elevation themselves. If Windows says elevation is needed, stop there.
    - Compare the file the process was made from with the held one.
    - Write the record (below), then let it run.
-8. **Wait, holding the file.** After 10 minutes, say it is still running. Never kill it: a half-finished install is worse.
+8. **Wait, holding the file, until nothing runs from the private folder any more.** The program we started ending isn't
+   enough: Inno's second program does the work, and goes on if someone ends the first. Then the first one's exit code says
+   nothing and isn't used. If it can't be told whether something still runs, the folder and the record stay. After 10 minutes, say it is still running. Never kill it: a half-finished install is worse.
 9. **Check the result** against step 3, then delete the folder and release the lock.
 
 ## What counts as success
@@ -88,8 +90,13 @@ The rows are checked from the top, and the first that fits counts:
 | Exit code 8 | "Windows needs a restart before this can be installed. Restart, then try again." |
 | Exit code 0, this user's entry **changed**, and it has the expected version | Installed |
 | Exit code 3010, otherwise the same | "Installed. Restart your PC to finish." The manager never restarts it |
-| Exit code 0 or 3010, but the entry didn't change or has another version | "The installer finished, but the app wasn't installed." |
+| Exit code 0 or 3010, but the entry didn't change or has another version | "The installer finished, but *App* isn't there as expected." |
+| No exit code (after a crash, or the first program was ended), but this user's entry changed and has the expected version | "*App* seems to be installed, but the install was interrupted. Repair it?" Never "Installed": Inno writes the entry before the last of its work |
+| No exit code otherwise | "The install was interrupted. Install again?" |
 | Any other exit code | "The install didn't finish," with the code and the option to try again |
+
+**No message holds a path,** because a path holds the user's name and a message can end up in a report. The install record
+holds paths too, so it is never attached to a report.
 
 "Changed" matters: an update that did nothing leaves the right version in place and would otherwise look like success.
 
@@ -101,9 +108,13 @@ and the installer's process number with its start time (numbers are reused; the 
 - **The crash came before the installer was let go:** Windows ends it with the manager, because it is tied to it until then.
   Nothing was installed.
 - **That process still runs:** wait for it, as in step 8.
-- **It doesn't:** do step 9. If the app isn't there in the expected version, offer to repair by installing it again.
+- **It doesn't:** do step 9. Without an exit code the best answer is "seems to be installed", with a repair offered.
 - **Then clean up:** delete private folders by their exact name pattern, only directly inside the manager's own folder, never
-  through a link, and never one that a running installer's record names.
+  through a link, never one a manager holds, and never one something still runs from.
+
+The record is removed before the app's lock is released, and read again once the lock is held, so two managers can't judge or
+delete each other's. A record that can't be opened stays. A damaged one is removed, but not while something runs from a folder
+no other record speaks for: that may be its installer.
 
 ## What this can't prevent
 
@@ -136,7 +147,8 @@ P1b builds none of it. `prepare()` refuses the machine scope with the reason.
 
 **Revocation** follows [REVOCATION.md](REVOCATION.md): our own chain, the computer's certificate lists, never the user's
 policy; until feeds are signed, no answer means refuse. It comes before the first pin, together with signed feeds, the
-issuer in the pin, and a test with an expired signer.
+issuer in the pin, and a test with an expired signer. **No publisher is pinned before the verifier refuses both a withdrawn
+certificate and one whose state can't be checked.** Today that holds only because nothing is pinned.
 
 ## Order, and the gate
 
@@ -151,5 +163,6 @@ Windows still marks it "elevated" ([run](https://github.com/Stealthx3/icesuite-m
 check refuses on any one sign. So the tests replace that single answer and use everything else for real, and the gate's proof
 that a normal manager installs needs the Windows lab guest.
 
-**Still to be seen on the lab guest:** a whole install by a manager that isn't elevated; an installer that wants administrator
+**Still to be seen on the lab guest:** a whole install by a manager that isn't elevated, for a standard user and for an ordinary
+administrator account, neither refused wrongly; an installer that wants administrator
 rights there; a real power cut.

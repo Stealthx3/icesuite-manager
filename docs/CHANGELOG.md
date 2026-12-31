@@ -16,3 +16,6 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   reader of the program's own header, which also refuses data appended after a signature (CVE-2013-3900); a size
   limit, and only 200 or 206 counts as a download; feed text is always shown as plain text; a failed app list keeps
   its reason on screen.
+- P1b.0, after the second review: the manager always adds the installer's scope switch itself; only `.exe` installers
+  pass, and only when the file is a program; the 4 MB limit on app lists works (it never did); sources with backslashes
+  are refused.

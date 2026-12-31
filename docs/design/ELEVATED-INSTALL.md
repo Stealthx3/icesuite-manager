@@ -39,6 +39,5 @@ files when it runs elevated.
 
 ## Per user, in P1b
 
-The same steps 1 to 6 with a new private folder in the user's own app data. It stops accidents, downloads that change
-under us and planted `.dll` files in Downloads. It can't stop a program already running as that user, and neither can
-anything else the manager does.
+See [RUNNER.md](RUNNER.md). The private copy there stops accidents, downloads that change under us and planted `.dll` files
+in Downloads. It can't stop a program already running as that user, and neither can anything else the manager does.

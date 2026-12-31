@@ -66,7 +66,9 @@ public static class Limited {
 "@
 icacls $w /grant "*S-1-5-32-545:(OI)(CI)M" /T | Out-Null
 "RESULT ##### filtered token, medium integrity"
-try { "RESULT wait: $([Limited]::Run("`"$((Get-Command pwsh).Source)`" -NoProfile -ExecutionPolicy Bypass -Command `"& C:\probe\task.ps1 *> C:\probe\out.txt`"", 200000))" } catch { "RESULT $_" }
+'& C:\probe\task.ps1 *> C:\probe\out.txt' | Set-Content C:\probe\outer.ps1
+$cmd = '"' + (Get-Command pwsh).Source + '" -NoProfile -ExecutionPolicy Bypass -File C:\probe\outer.ps1'
+try { $r = [Limited]::Run($cmd, 200000); "RESULT wait: $r" } catch { "RESULT $_" }
 Get-Content $w\out.txt -ErrorAction SilentlyContinue | ForEach-Object { "RESULT   $_" }
 $k = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"; $v = Get-ItemProperty $k
 "RESULT UAC: EnableLUA $($v.EnableLUA), admin prompt $($v.ConsentPromptBehaviorAdmin), user prompt $($v.ConsentPromptBehaviorUser), secure desktop $($v.PromptOnSecureDesktop)"

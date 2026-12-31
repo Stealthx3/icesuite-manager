@@ -1,0 +1,10 @@
+# The core: feed client, downloader, verifier, installer runner, inventory (P1 adds the last four).
+qt_add_library(icesuite_core STATIC
+    channel.h channel.cpp
+    feed.h feed.cpp
+    version.h version.cpp
+    feedclient.h feedclient.cpp
+)
+target_include_directories(icesuite_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(icesuite_core PUBLIC Qt6::Core Qt6::Network)
+target_compile_definitions(icesuite_core PUBLIC ICESUITE_MANAGER_VERSION="${PROJECT_VERSION}")

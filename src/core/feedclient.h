@@ -1,0 +1,56 @@
+#pragma once
+// Fetches a channel's catalog: windows/index.json, then each app's windows/<app>.json. Every document goes through
+// the parsers in feed.h; one bad app feed is reported and skipped, never fatal to the catalog.
+
+#include "feed.h"
+
+#include <QHash>
+#include <functional>
+#include <QObject>
+#include <QUrl>
+
+class QNetworkAccessManager;
+class QNetworkReply;
+
+namespace icesuite {
+
+class FeedClient : public QObject
+{
+    Q_OBJECT
+public:
+    // Reads `channel` (testChannel() by default). The channel's name and publisher pin decide what is trusted.
+    explicit FeedClient(QNetworkAccessManager *nam, const Channel &channel = testChannel(), QObject *parent = nullptr);
+
+    // Moves the channel to another site root (tests, the lab); its name and publisher pin stay.
+    void setChannelRoot(const QUrl &root);
+    const Channel &channel() const { return m_channel; }
+
+    void refresh();                          // fetch the index, then every app's feed
+    bool isBusy() const { return m_pending > 0; }
+
+    const ChannelIndex &index() const { return m_index; }
+    const QHash<QString, AppFeed> &feeds() const { return m_feeds; }
+    const QStringList &problems() const { return m_problems; }
+
+signals:
+    void indexLoaded();
+    void feedLoaded(const QString &app);
+    void finished();                         // everything this refresh asked for has arrived (or failed)
+    void failed(const QString &message);     // the index itself couldn't be used
+
+private:
+    void get(const QUrl &url, std::function<void(QNetworkReply *)> done);
+    void onIndex(QNetworkReply *reply);
+    void onFeed(const IndexEntry &entry, QNetworkReply *reply);
+    void doneOne();
+
+    QNetworkAccessManager *m_nam;
+    Channel m_channel;
+    ChannelIndex m_index;
+    QHash<QString, AppFeed> m_feeds;
+    QStringList m_problems;
+    int m_pending = 0;
+    quint64 m_generation = 0;                // replies from an older refresh are ignored
+};
+
+} // namespace icesuite

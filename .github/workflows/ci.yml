@@ -1,0 +1,62 @@
+# Build, unit tests and a P0 smoke run on GitHub's Windows runner (which has a signed-in desktop).
+name: ci
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      QT_VERSION: "6.8.3"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qt
+        shell: pwsh
+        run: |
+          python -m pip install --quiet aqtinstall
+          python -m aqt install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -O C:\Qt
+          "QT_ROOT=C:\Qt\$env:QT_VERSION\msvc2022_64" >> $env:GITHUB_ENV
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cmake -S . -B build "-DCMAKE_PREFIX_PATH=$env:QT_ROOT"
+          if ($LASTEXITCODE) { throw "configure failed" }
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE) { throw "build failed" }
+      - name: Unit tests
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:QT_ROOT\bin;$env:PATH"
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE) { throw "tests failed" }
+      - name: Deploy
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $exe = Get-ChildItem build -Recurse -Filter IceSuiteManager.exe | Where-Object { $_.FullName -notmatch '\\CMakeFiles\\' } | Select-Object -First 1
+          if (-not $exe) { throw "IceSuiteManager.exe not found under build" }
+          Write-Output "built: $($exe.FullName)"
+          Copy-Item $exe.FullName dist\
+          & "$env:QT_ROOT\bin\windeployqt.exe" --release --no-translations --qmldir src\app dist\IceSuiteManager.exe
+          if ($LASTEXITCODE) { throw "windeployqt failed" }
+      - name: P0 smoke run (opens and lists the fixture channel)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "list.txt"
+          $chan = (Resolve-Path tests\fixtures\channel).Path
+          $p = Start-Process dist\IceSuiteManager.exe -ArgumentList "--channel-url", "`"$chan`"", "--list-and-exit", "`"$out`"" -Wait -PassThru
+          Get-Content $out
+          if ($p.ExitCode) { throw "the manager exited $($p.ExitCode)" }
+          if (-not (Select-String -Path $out -Pattern "^icesuite-hello-qt 0\.1\.1 installable$" -Quiet)) { throw "the sample app was not listed" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: icesuite-manager-windows-x64
+          path: dist/

@@ -1,0 +1,80 @@
+{
+  "feedVersion": 1,
+  "app": "icesuite-hello-qt",
+  "name": "IceSuite Hello Qt",
+  "channel": "test",
+  "homepage": "https://github.com/Stealthx3/icesuite-release",
+  "updated": "2026-12-20T12:00:00Z",
+  "releases": [
+    {
+      "version": "0.1.1",
+      "commit": "abc1234",
+      "published": "2026-12-20T12:00:00Z",
+      "notesUrl": "https://github.com/Stealthx3/icesuite-test/releases/tag/icesuite-hello-qt-v0.1.1",
+      "releaseUrl": "https://github.com/Stealthx3/icesuite-test/releases/tag/icesuite-hello-qt-v0.1.1",
+      "minManagerVersion": "0.1.0",
+      "signed": false,
+      "installers": [
+        {
+          "arch": "x64",
+          "type": "exe",
+          "name": "IceSuiteHelloQt-0.1.1-x64-Setup.exe",
+          "url": "https://github.com/Stealthx3/icesuite-test/releases/download/icesuite-hello-qt-v0.1.1/IceSuiteHelloQt-0.1.1-x64-Setup.exe",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 1000,
+          "silentArgs": [
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART"
+          ],
+          "scopes": {
+            "user": [
+              "/CURRENTUSER"
+            ],
+            "machine": [
+              "/ALLUSERS"
+            ]
+          },
+          "identity": {
+            "uninstallKey": "IceSuite.icesuite-hello-qt_is1"
+          }
+        }
+      ]
+    },
+    {
+      "version": "0.1.0",
+      "commit": "abc1234",
+      "published": "2026-12-20T12:00:00Z",
+      "notesUrl": "https://github.com/Stealthx3/icesuite-test/releases/tag/icesuite-hello-qt-v0.1.0",
+      "releaseUrl": "https://github.com/Stealthx3/icesuite-test/releases/tag/icesuite-hello-qt-v0.1.0",
+      "minManagerVersion": "0.1.0",
+      "signed": false,
+      "installers": [
+        {
+          "arch": "x64",
+          "type": "exe",
+          "name": "IceSuiteHelloQt-0.1.0-x64-Setup.exe",
+          "url": "https://github.com/Stealthx3/icesuite-test/releases/download/icesuite-hello-qt-v0.1.0/IceSuiteHelloQt-0.1.0-x64-Setup.exe",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 1000,
+          "silentArgs": [
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART"
+          ],
+          "scopes": {
+            "user": [
+              "/CURRENTUSER"
+            ],
+            "machine": [
+              "/ALLUSERS"
+            ]
+          },
+          "identity": {
+            "uninstallKey": "IceSuite.icesuite-hello-qt_is1"
+          }
+        }
+      ]
+    }
+  ]
+}

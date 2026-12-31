@@ -1,0 +1,143 @@
+# Design: the installer runner
+
+Status: **revised on 31 Dec 2026 after the security review; no runner code before the coordinating session agrees.** The part
+for all users is in [ELEVATED-INSTALL.md](ELEVATED-INSTALL.md).
+
+## Measured first
+
+With real Inno Setup installers on GitHub's Windows Server 2025 runner
+([run](https://github.com/Stealthx3/icesuite-manager/actions/runs/52952416012)):
+
+- **An installer runs while its file is held** with read sharing only. Install and update both finished with exit code 0.
+- **Every Inno installer tells Windows it needs no special rights** (`asInvoker`), even one built with
+  `PrivilegesRequired=admin`. So CreateProcess doesn't make it fail; Inno asks for administrator rights itself, later.
+- **Left without a scope switch, an installer that defaults to admin installed for all users.** With `/CURRENTUSER`, and
+  built to allow it, the same one installed for the current user only.
+
+- **Installing the same version again changes the app's entry every time**
+  ([run](https://github.com/Stealthx3/icesuite-manager/actions/runs/52957859945)), because Inno makes it anew. So "changed"
+  also works for a repair. It would not for an installer that only rewrites the same values.
+
+Read from the pipeline's sample installer: Inno Setup 6.7.0; its product name and product version hold the app's name and
+the exact release version, padded with spaces.
+
+**Not seen yet:** that run was elevated, so nobody has watched what an installer that wants administrator rights does when
+it starts without them. The reviewer read Inno 6.3.3; that 6.7.0 behaves the same is to be tested.
+
+## One object, one way in
+
+`PreparedInstall` holds the private folder, the held file, its verdict, the scope, the arguments, the version to expect and
+the lock on this app. It can't be copied, and only `prepare()` can make one, after a good verdict. `run()` takes a
+`PreparedInstall` and nothing else, so nothing can be started unchecked, or for another scope than it was checked for.
+
+## What the feed may not decide
+
+- **Which program is "the app".** The uninstall key is always built from the app's own id: `IceSuite.<app>_is1`. A feed that
+  names another is refused, so it can't point the manager at someone else's program. icesuite-release
+  builds every installer with that id and its publisher refuses any other key (its #16, not merged yet). For one user the
+  entry is in this user's list; for all users it is in the 64-bit list.
+- **The switches.** The manager always passes its own, whatever the feed lists: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+  /CURRENTUSER /RESTARTEXITCODE=3010 /NOCLOSEAPPLICATIONS`. The feed's `silentArgs` may only add `/NOCANCEL` and `/SP-`.
+  - Without `/RESTARTEXITCODE`, Inno reports a needed restart as plain success. 3010 is Windows' own number for it.
+  - `installer.iss` lets Inno close running apps; `/NOCLOSEAPPLICATIONS` stops that. An open app is the manager's question
+    to the person, before anything starts.
+
+## Installing for one user
+
+1. **Stop if the manager runs as administrator.** Everything it starts would too. This covers uninstalling as well, and
+   there is no way around it, not even for tests. The message says which case it is:
+   - started as administrator: "Close IceSuite Manager and start it normally.";
+   - User Account Control is off, or this is the built-in Administrator account: "On this PC every program runs as
+     administrator, so IceSuite Manager can't install apps safely. You can download the app from its GitHub page and
+     install it yourself."
+2. **Take the lock for this app,** held until step 9, so two installs of one app can't overlap.
+3. **Look at what is there now,** for this user and for all users, in the 64- and 32-bit lists: present or not, version,
+   folder, and when the entry last changed. Refuse if the app is installed for all users. If it is open, ask the person to
+   close it.
+4. **Make a private folder** in the manager's own data folder, named `run-` and 32 random hex digits. It has two folders:
+   `setup` for the installer and nothing else, and `temp` for what the installer unpacks. Copy the download in, checking
+   that neither is a link.
+5. **Verify the copy** through its held handle, and ask the handle for its real path. Refuse if that is outside the folder.
+   Then read the program's own product version, as text and without the spaces Inno pads it with. It must be exactly the
+   release's version. The numeric version fields are never used: they can't tell alpha.1 from alpha.2. A version older than
+   the installed one is refused unless the person asked for it. The same version is allowed, as a repair.
+   - The product name must match too, **once icesuite-release's publisher checks it**. Until then nothing guarantees that it
+     equals the feed's name, and a mismatch would refuse good installers. A feed that points at another app's installer is
+     still caught in step 9, but only after it ran.
+6. **Tell the person** before starting: "Windows should not ask you for permission during this install. If it does, choose
+   No."
+7. **Start it** with CreateProcess, paused: the path from step 5, the system folder as working folder, a clean environment
+   whose TEMP is the `temp` folder, no inherited handles. Never ShellExecute or `QProcess::startDetached`, which ask for
+   elevation themselves. If Windows says elevation is needed, stop there.
+   - Compare the file the process was made from with the held one.
+   - Write the record (below), then let it run.
+8. **Wait, holding the file.** After 10 minutes, say it is still running. Never kill it: a half-finished install is worse.
+9. **Check the result** against step 3, then delete the folder and release the lock.
+
+## What counts as success
+
+Only entries under this app's own key are looked at, so another program updating itself at that moment changes nothing.
+
+| What is found | What the person sees |
+| --- | --- |
+| Exit code 0, this user's entry **changed**, and it has the expected version | Installed |
+| Exit code 3010, otherwise the same | "Installed. Restart your PC to finish." The manager never restarts it |
+| Exit code 8 | "Windows needs a restart before this can be installed. Restart, then try again." |
+| Exit code 0 but the entry didn't change, or has another version | "The installer finished, but the app wasn't installed." |
+| An entry for all users appeared **or changed** | "*App* was installed for everyone on this PC, not only for you. To undo it, open Installed apps in Windows Settings, choose *App*, then Uninstall. Windows will ask for permission." With a button that opens that page |
+| Any other exit code | "The install didn't finish," with the code and the option to try again |
+
+"Changed" matters: an update that did nothing leaves the right version in place and would otherwise look like success.
+
+## After a crash or a power cut
+
+Before the installer is allowed to run, a record is written to disk: app, version, scope, private folder, what step 3 found,
+and the installer's process number with its start time (numbers are reused; the pair isn't). At the next start:
+
+- **That process still runs:** wait for it, as in step 8.
+- **It doesn't:** do step 9. If the app isn't there in the expected version, offer to repair by installing it again.
+- **Then clean up:** delete private folders by their exact name pattern, only directly inside the manager's own folder, never
+  through a link, and never one that a running installer's record names.
+
+## What this can't prevent
+
+- **An installer that ignores the switch and asks for administrator rights.** What remains is the switch, installers built
+  to obey it (`PrivilegesRequiredOverridesAllowed=commandline`), the sentence in step 6, and the check in step 9. The
+  publisher should refuse installers built without that setting.
+- **The held file isn't what does the installing.** Inno unpacks a second program into TEMP and runs that. Holding the file
+  protects what was checked up to the start; the `temp` folder keeps the rest away from other programs' leftovers.
+- **A program already running as this user** can change any of this. The comparison in step 7 catches accidents, not that.
+
+## Uninstalling
+
+Runs the app's own uninstaller with the same steps 1, 2, 3, 7, 8 and 9, and only when the app is listed for this user and the
+uninstaller lies in the app's own folder. Inno's uninstaller finishes its last work in a copy of itself, so "gone" is checked
+again for a few seconds. For an app installed for all users, the manager opens Windows' own list instead.
+
+## For all users: what waits
+
+| Part | Waits for |
+| --- | --- |
+| The administrator-only copy, checked and started there | Nothing technical, but useless without the next two |
+| Deciding for itself: checksum, arguments, version | **Signed feeds.** Otherwise it has only the user's word for them |
+| Channel, publisher pin, "overridden" | Built into the helper. It has no option for another source |
+| Being trusted at the admin prompt | **A signed helper.** Until then the prompt says "Unknown publisher" for ours too |
+
+P1b builds none of it. `prepare()` refuses the machine scope with the reason.
+
+**Revocation** follows [REVOCATION.md](REVOCATION.md): our own chain, the computer's certificate lists, never the user's
+policy; until feeds are signed, no answer means refuse. It comes before the first pin, together with signed feeds, the
+issuer in the pin, and a test with an expired signer.
+
+## Order, and the gate
+
+1. **Inventory:** read-only, what is installed for this user and for all users.
+2. **`prepare()` and `run()`** for one user, with the refusals.
+3. **Install, update, uninstall**, then the P1 gate with the sample apps.
+
+GitHub's runner works as administrator, so step 1 refuses there. The gate first tries a scheduled task with limited rights
+for the same account, which needs no password, and **first proves that the task's rights really are limited**. If that
+doesn't work, the per-user half needs the Windows lab guest, asked for first.
+
+**To be tested when built:** crash and power-cut outcomes, and an installer that wants administrator rights started without
+them.

@@ -1,0 +1,16 @@
+# A measurement, not product code, never merged: what Windows says about real signed programs when the revocation
+# servers can't be reached. Results feed docs/REVOCATION.md.
+name: probe
+on:
+  push:
+    branches: ["probe/**"]
+permissions:
+  contents: read
+jobs:
+  revocation:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - shell: pwsh
+        run: ./probe/revocation.ps1

@@ -37,6 +37,8 @@ write them from the app's release manifest.
 
 - Each key is a scope the installer supports; each value holds the extra arguments that scope needs (empty for
   `msi`, where the manager sets `ALLUSERS`/`MSIINSTALLPERUSER` itself).
+- **The manager adds the switch itself** and never passes the feed's value on. An `.exe` must still name exactly its
+  scope's switch, so a mistake in a feed shows up.
 - The manager offers only the listed scopes. Per user is the default; per machine only when the user has allowed
   it in settings, through Windows' own admin prompt.
 - **One change this needs in icesuite-release's installer script:** it has `PrivilegesRequiredOverridesAllowed=dialog`.

@@ -9,7 +9,6 @@
 #include <QByteArray>
 #include <QDateTime>
 #include <QList>
-#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
@@ -42,7 +41,7 @@ struct Installer {
     qint64 size = 0;
     // Proposed fields (docs/FEED-PROPOSAL.md); absent in feeds written before they were agreed.
     QStringList silentArgs;            // field 1: silent arguments (.exe only; the manager knows the others)
-    QMap<Scope, QStringList> scopes;   // field 2: supported scopes, each with the extra arguments it needs
+    QList<Scope> scopes;               // field 2: the scopes it supports; the manager adds the switch itself
     Identity identity;                 // field 3
     // An installer can be run by the manager only when it says how (field 1 for .exe), where (field 2) and how
     // Windows will list it (field 3). Others are listed but not installable.
@@ -104,9 +103,10 @@ Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &index
 // The only arguments a feed may pass to an installer: exact switches, none that takes a value, so a feed can't name a
 // folder, a log file or a settings file (/DIR=, /LOG=, /LOADINF= …). Only .exe installers take any.
 bool isAllowedSilentArg(const QString &arg);
-bool isAllowedScopeArg(Scope scope, const QString &arg);   // "/CURRENTUSER" for user, "/ALLUSERS" for machine
+QString scopeSwitch(Scope scope);                          // "/CURRENTUSER" or "/ALLUSERS"
 
-// The arguments to start `installer` with for `scope`; empty when it can't be installed there.
+// The arguments to start `installer` with for `scope`; empty when it can't be installed there. The scope switch is
+// always the manager's own: an installer that isn't told may choose all users and ask for administrator rights itself.
 QStringList installArguments(const Installer &installer, Scope scope);
 
 // The release the manager should offer: the newest whose minManagerVersion this manager meets and which has an

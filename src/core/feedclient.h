@@ -39,9 +39,10 @@ signals:
     void failed(const QString &message);     // the index itself couldn't be used
 
 private:
-    void get(const QUrl &url, std::function<void(QNetworkReply *)> done);
-    void onIndex(QNetworkReply *reply);
-    void onFeed(const IndexEntry &entry, QNetworkReply *reply);
+    using Done = std::function<void(QNetworkReply *, const QByteArray &body)>;
+    void get(const QUrl &url, Done done);
+    void onIndex(QNetworkReply *reply, const QByteArray &body);
+    void onFeed(const IndexEntry &entry, QNetworkReply *reply, const QByteArray &body);
     void doneOne();
 
     QNetworkAccessManager *m_nam;

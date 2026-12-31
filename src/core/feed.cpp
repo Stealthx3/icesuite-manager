@@ -126,9 +126,10 @@ bool parseInstaller(const QJsonObject &o, Installer &in, QStringList &why)
             // an unknown scope name is skipped: a newer feed may add one this manager can't offer
             if (it.key() != u"user" && it.key() != u"machine") continue;
             const Scope scope = it.key() == u"user" ? Scope::User : Scope::Machine;
-            QStringList args;
-            if (!argList(it.value(), args, [&](const QString &a) { return isExe && isAllowedScopeArg(scope, a); })) { good = false; break; }
-            in.scopes.insert(scope, args);
+            // an .exe names exactly its scope's switch, anything else names none; either way it is never passed on
+            const QJsonArray expected = isExe ? QJsonArray{scopeSwitch(scope)} : QJsonArray();
+            if (!it.value().isArray() || it.value().toArray() != expected) { good = false; break; }
+            in.scopes << scope;
         }
         if (!good) { why << QStringLiteral("'scopes' is malformed (ignored)"); in.scopes.clear(); }
     }
@@ -309,15 +310,15 @@ bool isAllowedSilentArg(const QString &arg)
     return allowed.contains(arg);
 }
 
-bool isAllowedScopeArg(Scope scope, const QString &arg)
+QString scopeSwitch(Scope scope)
 {
-    return arg == (scope == Scope::User ? QStringLiteral("/CURRENTUSER") : QStringLiteral("/ALLUSERS"));
+    return scope == Scope::User ? QStringLiteral("/CURRENTUSER") : QStringLiteral("/ALLUSERS");
 }
 
 QStringList installArguments(const Installer &installer, Scope scope)
 {
-    if (!installer.isInstallable() || !installer.scopes.contains(scope)) return {};
-    return installer.silentArgs + installer.scopes.value(scope);
+    if (installer.type != u"exe" || !installer.isInstallable() || !installer.scopes.contains(scope)) return {};
+    return installer.silentArgs + QStringList{scopeSwitch(scope)};
 }
 
 bool unsignedAllowed(const Channel &channel, const Release &release)

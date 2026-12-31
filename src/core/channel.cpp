@@ -17,6 +17,8 @@ Channel testChannel()
 
 QUrl sourceFromText(const QString &text)
 {
+    // "\\\\server\\share" and "\\\\?\\…" look like folders; Windows would sign in to the server just by opening one
+    if (text.startsWith(u"\\\\") || text.startsWith(u"//")) return {};
     if (QDir::isAbsolutePath(text)) return QUrl::fromLocalFile(QDir::fromNativeSeparators(text));
     return QUrl(text, QUrl::StrictMode);
 }
@@ -24,6 +26,7 @@ QUrl sourceFromText(const QString &text)
 bool isAcceptableRoot(const QUrl &root)
 {
     if (!root.isValid() || !root.userInfo().isEmpty() || root.hasQuery() || root.hasFragment()) return false;
+    if (root.path(QUrl::FullyDecoded).contains(u'\\')) return false;   // Windows reads "/\\server" as a network share
     const QString host = root.host().toLower();
     if (root.scheme() == u"https") return !host.isEmpty();
     if (root.scheme() == u"file") return host.isEmpty() && !root.path().startsWith(u"//");   // a host is a network share

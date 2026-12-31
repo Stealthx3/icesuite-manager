@@ -63,7 +63,9 @@ private slots:
         const Installer &in = p.value.releases[0].installers[0];
         QVERIFY(in.isInstallable());
         QCOMPARE(in.silentArgs, QStringList({u"/VERYSILENT"_s, u"/SUPPRESSMSGBOXES"_s, u"/NORESTART"_s}));
-        QCOMPARE(in.scopes.value(Scope::Machine), QStringList{u"/ALLUSERS"_s});
+        QCOMPARE(in.scopes.size(), qsizetype(2));
+        QCOMPARE(installArguments(in, Scope::User), in.silentArgs + QStringList{u"/CURRENTUSER"_s});
+        QCOMPARE(installArguments(in, Scope::Machine), in.silentArgs + QStringList{u"/ALLUSERS"_s});
         QCOMPARE(in.identity.uninstallKey, u"IceSuite.icesuite-hello-qt_is1"_s);
         QVERIFY(p.value.publisher.isEmpty());   // absent until SignPath, as in real feeds
     }

@@ -27,8 +27,9 @@ Channel testChannel();
 // Nothing is guessed: "example.org" has no scheme and is not turned into http.
 QUrl sourceFromText(const QString &text);
 
-// Whether a channel may be read from here: https; or, for tests and the lab, a local folder (never a network share)
-// or plain http to this machine.
+// Whether a channel may be read from here: https; or, for tests and the lab, a folder with a drive letter or plain
+// http to this machine. Addresses that name a server through "file:" are refused, because opening one sends the user's
+// login hash to it. A drive letter can still be a mapped network drive; the user connected that one themself.
 bool isAcceptableRoot(const QUrl &root);
 
 // Replaces the channel's root, marking it overridden. A root that isn't acceptable leaves the channel without one

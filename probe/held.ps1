@@ -1,54 +1,31 @@
+# A measurement, never merged: does installing the same version again change the uninstall entry's last-changed time?
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
-"Inno Setup $((Get-Item $iscc).VersionInfo.ProductVersion)"
-"EnableLUA: $((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA); elevated: $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators'))"
 New-Item -ItemType Directory -Force out, src | Out-Null; Copy-Item C:\Windows\System32\where.exe src\app.exe
-function Build($name, $version, $priv, $over) {
 @"
 [Setup]
-AppId=IceSuite.probe-$priv
-AppName=Probe $priv
-AppVersion=$version
-DefaultDirName={autopf}\IceSuiteProbe-$priv
-PrivilegesRequired=$priv
-$over
+AppId=IceSuite.probe
+AppName=Probe
+AppVersion=1.0.0
+DefaultDirName={autopf}\IceSuiteProbe
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=commandline
 OutputDir=$PWD\out
-OutputBaseFilename=$name
-Uninstallable=yes
+OutputBaseFilename=same
 [Files]
 Source: "$PWD\src\app.exe"; DestDir: "{app}"
-"@ | Set-Content "$name.iss"
-  & $iscc /Qp "$name.iss"; if ($LASTEXITCODE) { throw "iscc $name" }
+"@ | Set-Content same.iss
+& $iscc /Qp same.iss | Out-Null
+Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class K { [DllImport("advapi32.dll", CharSet=CharSet.Unicode)] static extern int RegQueryInfoKey(SafeRegistryHandle k, IntPtr a, IntPtr b, IntPtr c, IntPtr d, IntPtr e, IntPtr f, IntPtr g, IntPtr h, IntPtr i, IntPtr j, out long t);
+ public static string Time(string p) { using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(p)) { if (k == null) return "(none)"; long t; RegQueryInfoKey(k.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out t); return DateTime.FromFileTimeUtc(t).ToString("HH:mm:ss.fffffff"); } } }
+"@
+$k = "Software\Microsoft\Windows\CurrentVersion\Uninstall\IceSuite.probe_is1"
+"RESULT before: $([K]::Time($k))"
+foreach ($n in 1..3) {
+  $p = Start-Process out\same.exe "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER" -Wait -PassThru
+  $v = Get-ItemProperty "HKCU:\$k"
+  "RESULT install $n exit $($p.ExitCode): entry changed $([K]::Time($k)), InstallDate $($v.InstallDate), version $($v.DisplayVersion), app folder: $((Get-ChildItem $v.InstallLocation | ForEach-Object { "$($_.Name) $($_.LastWriteTimeUtc.ToString('HH:mm:ss.fff'))" }) -join '; ')"
+  Start-Sleep 2
 }
-$o = "PrivilegesRequiredOverridesAllowed=commandline"
-Build user1 1.0 lowest $o; Build user2 2.0 lowest $o; Build admin 1.0 admin ""; Build adminover 1.0 admin $o
-"`n##### what each installer's manifest asks Windows for"
-foreach ($n in "user1", "admin", "adminover") {
-  $t = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$PWD\out\$n.exe")); $m = [regex]::Match($t, 'requestedExecutionLevel[^/>]*')
-  "  $n.exe  $($m.Value)"
-}
-function Entry($priv) { foreach ($h in "HKCU:", "HKLM:") { foreach ($w in "", "WOW6432Node\") {
-  $k = "$h\Software\${w}Microsoft\Windows\CurrentVersion\Uninstall\IceSuite.probe-${priv}_is1"
-  if (Test-Path $k) { $p = Get-ItemProperty $k; "    listed in $h$w version $($p.DisplayVersion) at $($p.InstallLocation)" } } } }
-function RunHeld($file, $priv, [string[]]$extra) {
-  $path = "$PWD\out\$file.exe"
-  $held = [IO.File]::Open($path, "Open", "Read", "Read")      # FILE_SHARE_READ only, as VerifiedFile does
-  try {
-    $i = [Diagnostics.ProcessStartInfo]::new($path); $i.UseShellExecute = $false      # CreateProcess
-    foreach ($a in @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") + $extra) { $i.ArgumentList.Add($a) }
-    try { $p = [Diagnostics.Process]::Start($i); if (-not $p.WaitForExit(90000)) { $p.Kill($true); "  $file $extra : TIMED OUT" } else { "  $file $extra : exit $($p.ExitCode)" } }
-    catch { "  $file $extra : did not start: $($_.Exception.InnerException.Message)" }
-  } finally { $held.Dispose() }
-  Entry $priv
-}
-"`n##### started with CreateProcess while the file is held"
-RunHeld user1 lowest "/CURRENTUSER"
-RunHeld user2 lowest "/CURRENTUSER"
-RunHeld adminover admin "/CURRENTUSER"
-"`n##### the scope switch left out"
-RunHeld adminover admin @()
-"`n##### the same from an account without admin rights in its token (basic user)"
-$path = "$PWD\out\admin.exe"
-runas /trustlevel:0x20000 "cmd /c `"`"$path`" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER > `"$PWD\basic.txt`" 2>&1 & echo exit %errorlevel% >> `"$PWD\basic.txt`"`"" 2>&1
-Start-Sleep 20; Get-Content basic.txt -ErrorAction SilentlyContinue
-Get-Process consent, admin -ErrorAction SilentlyContinue | Select-Object Name, Id | Out-String

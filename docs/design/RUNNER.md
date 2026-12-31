@@ -14,6 +14,10 @@ With real Inno Setup installers on GitHub's Windows Server 2025 runner
 - **Left without a scope switch, an installer that defaults to admin installed for all users.** With `/CURRENTUSER`, and
   built to allow it, the same one installed for the current user only.
 
+- **Installing the same version again changes the app's entry every time**
+  ([run](https://github.com/Stealthx3/icesuite-manager/actions/runs/52957859945)), because Inno makes it anew. So "changed"
+  also works for a repair. It would not for an installer that only rewrites the same values.
+
 Read from the pipeline's sample installer: Inno Setup 6.7.0; its product name and product version hold the app's name and
 the exact release version, padded with spaces.
 

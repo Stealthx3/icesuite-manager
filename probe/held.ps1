@@ -41,14 +41,34 @@ foreach ($n in "good", "adminover", "wantsadmin") {
 
 icacls $w /grant "*S-1-5-32-545:(OI)(CI)M" /T | Out-Null
 "& C:\probe\task.ps1 *> C:\probe\out.txt" | Set-Content C:\probe\outer.ps1
-foreach ($level in "0x20000", "0x10000") {
-  Remove-Item $w\out.txt -ErrorAction SilentlyContinue
-  "RESULT ##### runas /trustlevel:$level"
-  $c = '"' + (Get-Command pwsh).Source + '" -NoProfile -ExecutionPolicy Bypass -File C:\probe\outer.ps1'
-  $r = & runas.exe "/trustlevel:$level" $c 2>&1; "RESULT runas: $r ($LASTEXITCODE)"
-  foreach ($n in 1..90) { Start-Sleep 2; if ((Get-Content $w\out.txt -ErrorAction SilentlyContinue) -contains "DONE") { break } }
-  Get-Content $w\out.txt -ErrorAction SilentlyContinue | ForEach-Object { "RESULT   $_" }
-  foreach ($e in "HKCU:\Software", "HKLM:\Software\WOW6432Node") { Remove-Item "$e\Microsoft\Windows\CurrentVersion\Uninstall\IceSuite.probe-*" -Recurse -ErrorAction SilentlyContinue }
+
+Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class Limited {
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct SI { public int cb; public string r, desktop, title; public int x, y, xs, ys, xc, yc, fill, flags; public short show, cb2; public IntPtr r2, i, o, e; }
+  [StructLayout(LayoutKind.Sequential)] struct PI { public IntPtr p, t; public int pid, tid; }
+  [StructLayout(LayoutKind.Sequential)] struct SA { public IntPtr sid; public int attr; }
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool SaferCreateLevel(uint scope, uint level, uint open, out IntPtr h, IntPtr r);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool SaferComputeTokenFromLevel(IntPtr h, IntPtr t, out IntPtr n, uint f, IntPtr r);
+  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool ConvertStringSidToSid(string s, out IntPtr sid);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool SetTokenInformation(IntPtr t, int c, ref SA v, int n);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr t, int c, out int v, int n, out int r);
+  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool CreateProcessAsUser(IntPtr t, string app, StringBuilder cmd, IntPtr a, IntPtr b, bool inherit, uint flags, IntPtr env, string dir, ref SI si, out PI pi);
+  [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+  [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out uint c);
+  static void Check(bool ok, string what) { if (!ok) throw new Exception(what + " error " + Marshal.GetLastWin32Error()); }
+  public static string Run(string cmd, uint ms) {
+    IntPtr l, n, sid; int v, r; Check(SaferCreateLevel(2, 0x20000, 1, out l, IntPtr.Zero), "level"); Check(SaferComputeTokenFromLevel(l, IntPtr.Zero, out n, 0, IntPtr.Zero), "token");
+    Check(ConvertStringSidToSid("S-1-16-8192", out sid), "sid"); var a = new SA { sid = sid, attr = 0x20 };
+    Check(SetTokenInformation(n, 25, ref a, Marshal.SizeOf(a)), "integrity"); GetTokenInformation(n, 20, out v, 4, out r);
+    var si = new SI(); si.cb = Marshal.SizeOf(si); PI pi; Check(CreateProcessAsUser(n, null, new StringBuilder(cmd), IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, "C:\\", ref si, out pi), "start");
+    uint w = WaitForSingleObject(pi.p, ms), c; GetExitCodeProcess(pi.p, out c); return "token elevated " + v + "; wait " + w + ", exit 0x" + c.ToString("X");
+  }
 }
+"@
+"RESULT ##### filtered by Windows, then given the normal label"
+$c = '"' + (Get-Command pwsh).Source + '" -NoProfile -ExecutionPolicy Bypass -File C:\probe\outer.ps1'
+try { "RESULT $([Limited]::Run($c, 240000))" } catch { "RESULT $_" }
+Get-Content $w\out.txt -ErrorAction SilentlyContinue | ForEach-Object { "RESULT   $_" }
 $k = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"; $v = Get-ItemProperty $k
 "RESULT UAC: EnableLUA $($v.EnableLUA), admin prompt $($v.ConsentPromptBehaviorAdmin), user prompt $($v.ConsentPromptBehaviorUser), secure desktop $($v.PromptOnSecureDesktop)"

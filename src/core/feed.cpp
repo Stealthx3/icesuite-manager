@@ -314,6 +314,12 @@ bool isAllowedScopeArg(Scope scope, const QString &arg)
     return arg == (scope == Scope::User ? QStringLiteral("/CURRENTUSER") : QStringLiteral("/ALLUSERS"));
 }
 
+QStringList installArguments(const Installer &installer, Scope scope)
+{
+    if (!installer.isInstallable() || !installer.scopes.contains(scope)) return {};
+    return installer.silentArgs + installer.scopes.value(scope);
+}
+
 bool unsignedAllowed(const Channel &channel, const Release &release)
 {
     return channel.allowsUnsigned() && !release.isSigned;

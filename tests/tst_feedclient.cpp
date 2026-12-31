@@ -1,9 +1,11 @@
 // The feed client end to end against a fixture channel served from the file system.
 #include "feedclient.h"
+#include "fakereply.h"
 #include "httpserver.h"
 
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
@@ -97,6 +99,57 @@ private slots:
         QVERIFY(finished.wait(5000));
         QCOMPARE(failed.count(), qsizetype(1));
         QVERIFY(client.index().apps.isEmpty());
+    }
+
+    // A valid index, padded far past the limit: only the size can refuse it.
+    static QByteArray oversizedIndex()
+    {
+        QFile f(QStringLiteral(FIXTURES_DIR "/channel/windows/index.json"));
+        if (!f.open(QIODevice::ReadOnly)) qFatal("missing fixture");
+        QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+        o[QLatin1String("apps")] = QJsonArray();
+        return QJsonDocument(o).toJson().trimmed() + QByteArray(8 * 1024 * 1024, ' ');
+    }
+    void anOversizedIndexIsRefused_data()
+    {
+        QTest::addColumn<bool>("compressed");
+        QTest::newRow("plain") << false;
+        QTest::newRow("compressed to a few KB") << true;
+    }
+    void anOversizedIndexIsRefused()
+    {
+        QFETCH(bool, compressed);
+        HttpServer srv;
+        srv.route("/chan/windows/index.json", [&](const HttpRequest &, QTcpSocket *s) {
+            QByteArray body = oversizedIndex(), extra;
+            if (compressed) { body = qCompress(body).mid(4); extra = "Content-Encoding: deflate\r\n"; }   // zlib, without Qt's length
+            s->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n" + extra + "Connection: close\r\n\r\n");
+            s->write(body);
+            s->disconnectFromHost();
+        });
+        QNetworkAccessManager nam;
+        FeedClient client(&nam);
+        client.setChannelRoot(QUrl(QString::fromLatin1(srv.base() + "/chan/")));
+        QSignalSpy finished(&client, &FeedClient::finished), loaded(&client, &FeedClient::indexLoaded), failed(&client, &FeedClient::failed);
+        client.refresh();
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(loaded.count(), qsizetype(0));
+        QCOMPARE(failed.count(), qsizetype(1));
+        QCOMPARE(srv.requests.first().headers.value("accept-encoding"), QByteArray("identity"));
+    }
+
+    void theFinalAddressIsCheckedOnItsOwn()
+    {
+        QFile f(QStringLiteral(FIXTURES_DIR "/channel/windows/index.json"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        FakeNetwork nam(QUrl(QStringLiteral("https://example.invalid/other/windows/index.json")), f.readAll());
+        FeedClient client(&nam);
+        client.setChannelRoot(QUrl(QStringLiteral("https://example.invalid/channel/")));
+        QSignalSpy finished(&client, &FeedClient::finished), loaded(&client, &FeedClient::indexLoaded), failed(&client, &FeedClient::failed);
+        client.refresh();
+        QVERIFY(finished.wait(5000));
+        QCOMPARE(loaded.count(), qsizetype(0));
+        QCOMPARE(failed.count(), qsizetype(1));
     }
 
     void anIndexRedirectedOffTheChannelIsRefused()

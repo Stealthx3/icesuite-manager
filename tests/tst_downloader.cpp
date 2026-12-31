@@ -2,6 +2,7 @@
 // complete file ever gets its final name.
 #include "downloader.h"
 #include "feed.h"
+#include "fakereply.h"
 #include "httpserver.h"
 
 #include <QDir>
@@ -10,6 +11,13 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+
+#ifdef Q_OS_WIN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
 
 using namespace icesuite;
 
@@ -190,6 +198,88 @@ private slots:
         QCOMPARE(srv.requests.last().headers.value("accept-encoding"), QByteArray("identity"));
         QVERIFY(download(nam, loopback(), url, kMaxInstallerBytes + 1, dir.path()).error.contains(u"over the limit"));
         QCOMPARE(srv.requests.size(), qsizetype(1));
+    }
+
+    void theFinalAddressIsCheckedOnItsOwn()
+    {
+        const QByteArray body = payload(1000);
+        const QUrl url(QStringLiteral("https://github.com/a.exe"));
+        const DownloadPolicy policy = DownloadPolicy::forChannel(testChannel());
+        QTemporaryDir dir;
+        FakeNetwork good(url, body);
+        QVERIFY2(download(good, policy, url, body.size(), dir.path()).error.isEmpty(), "the made-up reply works at all");
+        QTemporaryDir dir2;
+        FakeNetwork evil(QUrl(QStringLiteral("https://evil.invalid/a.exe")), body);
+        const Run r = download(evil, policy, url, body.size(), dir2.path());
+        QVERIFY2(r.error.contains(u"not an allowed address"), qPrintable(r.error));
+        QVERIFY(!QFile::exists(dir2.filePath(QStringLiteral("installer.exe"))));
+    }
+
+    void aResumeAtTheWrongPlaceIsRefused()
+    {
+        HttpServer srv;
+        const QByteArray body = payload(3000);
+        srv.route("/a.exe", [&](const HttpRequest &, QTcpSocket *s) {     // asked for 1000 on, answers 500 on
+            s->write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 500-2499/3000\r\nContent-Length: 2000\r\nConnection: close\r\n\r\n"
+                     + body.mid(500, 2000));
+            s->disconnectFromHost();
+        });
+        QTemporaryDir dir;
+        QFile partial(dir.filePath(QStringLiteral("installer.exe.partial")));
+        QVERIFY(partial.open(QIODevice::WriteOnly) && partial.write(body.left(1000)) == 1000);
+        partial.close();
+        QNetworkAccessManager nam;
+        const Run r = download(nam, loopback(), QUrl(QString::fromLatin1(srv.base() + "/a.exe")), body.size(), dir.path());
+        QVERIFY2(r.error.contains(u"wrong place"), qPrintable(r.error));
+        QVERIFY(QDir(dir.path()).entryList(QDir::Files).isEmpty());       // and the next try starts over
+    }
+
+    void whatIsOnTheDiskDecides()
+    {
+        HttpServer srv;
+        const QByteArray body = payload(1000);
+        QTemporaryDir dir;
+        srv.route("/a.exe", [&](const HttpRequest &r, QTcpSocket *s) {    // someone else makes the file longer meanwhile
+            QFile f(dir.filePath(QStringLiteral("installer.exe.partial")));
+            if (!f.open(QIODevice::ReadWrite) || !f.seek(5000) || f.write("x") != 1) qFatal("can't touch the partial file");
+            f.close();
+            // no 200, which would empty the file: resume from the byte that is there
+            s->write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1-999/1000\r\nContent-Length: 999\r\nConnection: close\r\n\r\n" + body.mid(1));
+            s->disconnectFromHost();
+            Q_UNUSED(r);
+        });
+        QFile partial(dir.filePath(QStringLiteral("installer.exe.partial")));
+        QVERIFY(partial.open(QIODevice::WriteOnly) && partial.write(body.left(1)) == 1);
+        partial.close();
+        QNetworkAccessManager nam;
+        const Run r = download(nam, loopback(), QUrl(QString::fromLatin1(srv.base() + "/a.exe")), body.size(), dir.path());
+        QVERIFY2(r.error.contains(u"5001 of 1000"), qPrintable(r.error));
+        QVERIFY(!QFile::exists(dir.filePath(QStringLiteral("installer.exe"))));
+    }
+
+    void aFailedFlushIsNotADownload()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("uses a Windows file lock to make the write fail");
+#else
+        HttpServer srv;
+        const QByteArray body = payload(1000);                             // small enough to wait in the buffer until the flush
+        QTemporaryDir dir;
+        HANDLE h = INVALID_HANDLE_VALUE;
+        srv.route("/a.exe", [&](const HttpRequest &r, QTcpSocket *s) {
+            const QString path = dir.filePath(QStringLiteral("installer.exe.partial"));
+            h = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ | GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            OVERLAPPED at{};
+            if (h == INVALID_HANDLE_VALUE || !LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, 1000, 0, &at)) qFatal("can't lock the partial file");
+            HttpServer::sendBody(r, s, body);
+        });
+        QNetworkAccessManager nam;
+        const Run r = download(nam, loopback(), QUrl(QString::fromLatin1(srv.base() + "/a.exe")), body.size(), dir.path());
+        CloseHandle(h);
+        QVERIFY2(r.error.contains(u"can't write the download"), qPrintable(r.error));
+        QVERIFY(!QFile::exists(dir.filePath(QStringLiteral("installer.exe"))));
+#endif
     }
 
     void refusesUnsafeNames()

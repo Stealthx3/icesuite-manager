@@ -216,6 +216,58 @@ private slots:
         QCOMPARE(p.value.releases[0].installers[0].isInstallable(), ok);
     }
 
+    // An Inno Setup installer that isn't told the scope may default to all users and ask for admin rights itself.
+    void theScopeSwitchIsNeverLeftOut_data()
+    {
+        QTest::addColumn<QJsonObject>("scopes");
+        QTest::newRow("as published") << QJsonObject{{u"user"_s, QJsonArray{u"/CURRENTUSER"_s}}, {u"machine"_s, QJsonArray{u"/ALLUSERS"_s}}};
+        QTest::newRow("left empty") << QJsonObject{{u"user"_s, QJsonArray()}, {u"machine"_s, QJsonArray()}};
+    }
+    void theScopeSwitchIsNeverLeftOut()
+    {
+        QFETCH(QJsonObject, scopes);
+        const auto p = parseAppFeed(withInstaller(obj(fixture(u"channel/windows/icesuite-hello-qt.json"_s)),
+                                                  [&](QJsonObject &i) { i[u"scopes"] = scopes; }));
+        QVERIFY(p.ok());
+        const Installer &in = p.value.releases[0].installers[0];
+        const QStringList user = installArguments(in, Scope::User), machine = installArguments(in, Scope::Machine);
+        QVERIFY2(user.isEmpty() || user.contains(u"/CURRENTUSER"), qPrintable(user.join(u' ')));
+        QVERIFY2(machine.isEmpty() || machine.contains(u"/ALLUSERS"), qPrintable(machine.join(u' ')));
+    }
+
+    void sharedExamplesReadTheSameHere()
+    {
+        const auto feed = parseAppFeed(fixture(u"icesuite-release/windows-feed-v1.example.json"_s));
+        QVERIFY2(feed.ok(), qPrintable(feed.errors.join(u"; ")));
+        QVERIFY2(feed.warnings.isEmpty(), qPrintable(feed.warnings.join(u"; ")));
+        QCOMPARE(feed.value.releases.size(), qsizetype(2));
+        QVERIFY(feed.value.releases[0].installers[0].isInstallable());
+        QVERIFY(!feed.value.releases[1].installers[0].isInstallable());        // listed only
+        const QUrl root(u"https://example.invalid/channel/"_s);
+        const auto index = parseChannelIndex(fixture(u"icesuite-release/windows-index-v1.example.json"_s),
+                                             root.resolved(QUrl(u"windows/index.json"_s)), root);
+        QVERIFY2(index.ok(), qPrintable(index.errors.join(u"; ")));
+        QCOMPARE(index.value.apps.size(), qsizetype(1));
+    }
+
+    void sharedArgumentListsReadTheSameHere_data()
+    {
+        QTest::addColumn<QString>("field");
+        QTest::addColumn<QJsonValue>("value");
+        QTest::addColumn<bool>("ok");
+        const QJsonObject all = obj(fixture(u"icesuite-release/windows-args.example.json"_s));
+        for (const QString &field : {u"silentArgs"_s, u"scopes"_s}) {
+            const QJsonArray valid = all[field][u"valid"].toArray();
+            const QJsonObject invalid = all[field][u"invalid"].toObject();
+            QVERIFY(!valid.isEmpty() && !invalid.isEmpty());
+            for (int i = 0; i < valid.size(); ++i)
+                QTest::addRow("%s, valid %d", qPrintable(field), i) << field << valid[i] << true;
+            for (auto it = invalid.begin(); it != invalid.end(); ++it)
+                QTest::addRow("%s, %s", qPrintable(field), qPrintable(it.key())) << field << QJsonValue(it.value()) << false;
+        }
+    }
+    void sharedArgumentListsReadTheSameHere() { onlyListedArgumentsReachAnInstaller(); }
+
     void onlyHttpsOrThisMachineCanBeASource_data()
     {
         QTest::addColumn<QString>("text");
@@ -228,6 +280,10 @@ private slots:
         QTest::newRow("folder") << QDir::toNativeSeparators(QDir::tempPath()) << true;
         QTest::newRow("network share") << "\\\\server\\share" << false;
         QTest::newRow("network share address") << "file://server/share/" << false;
+        QTest::newRow("network share, encoded backslash") << "file:///%5Cserver/share/" << false;
+        QTest::newRow("network share, two encoded backslashes") << "file:///%5C%5Cserver/share/" << false;
+        QTest::newRow("device path") << "\\\\?\\C:\\x" << false;
+        QTest::newRow("backslash in an address") << "https://example.invalid/a%5Cb/" << false;
         QTest::newRow("ftp") << "ftp://example.invalid/" << false;
         QTest::newRow("query") << "https://example.invalid/?x=1" << false;
     }

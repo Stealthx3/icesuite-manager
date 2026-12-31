@@ -106,6 +106,9 @@ Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &index
 bool isAllowedSilentArg(const QString &arg);
 bool isAllowedScopeArg(Scope scope, const QString &arg);   // "/CURRENTUSER" for user, "/ALLUSERS" for machine
 
+// The arguments to start `installer` with for `scope`; empty when it can't be installed there.
+QStringList installArguments(const Installer &installer, Scope scope);
+
 // The release the manager should offer: the newest whose minManagerVersion this manager meets and which has an
 // installer for `arch` (or a neutral one). Returns -1 when none fits.
 qsizetype selectRelease(const AppFeed &feed, const QString &managerVersion, const QString &arch);

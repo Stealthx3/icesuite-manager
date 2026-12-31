@@ -159,6 +159,62 @@ private slots:
         }
     }
 
+    void onlyExeInstallersAreAccepted_data()
+    {
+        QTest::addColumn<QString>("type");
+        for (const char *t : {"zip", "msi", "msix", "", "EXE"}) QTest::newRow(*t ? t : "none") << QString::fromLatin1(t);
+    }
+    void onlyExeInstallersAreAccepted()
+    {
+        NEEDS_WINDOWS;
+        QFETCH(QString, type);
+        // a well-formed unsigned program with a zip on its end: both readings of the file are "right"
+        const QByteArray bytes = unsignedProgram() + "PK\3\4 a zip";
+        QTemporaryDir dir;
+        QString err;
+        auto f = VerifiedFile::open(writeFile(dir.filePath(QStringLiteral("a.exe")), bytes), &err);
+        QVERIFY2(f, qPrintable(err));
+        Installer in = installerFor(bytes);
+        QVERIFY(verify(*f, in, release(), testChannel(), Scope::User).ok);
+        in.type = type;
+        QVERIFY(!verify(*f, in, release(), testChannel(), Scope::User).ok);
+    }
+
+    void aSignedFileThatIsNotAProgramIsRefused()
+    {
+        NEEDS_WINDOWS;
+        // Windows' own signature catalogs are signed, and aren't programs
+        const QDir cats(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/CatRoot/{F750E6C3-38EE-11D1-85E5-00C04FC295EE}"));
+        const QStringList names = cats.entryList({QStringLiteral("*.cat")}, QDir::Files);
+        QVERIFY(!names.isEmpty());
+        const QByteArray bytes = readFile(cats.filePath(names.first()));
+        QTemporaryDir dir;
+        QString err;
+        auto f = VerifiedFile::open(writeFile(dir.filePath(QStringLiteral("a.cat")), bytes), &err);
+        QVERIFY2(f, qPrintable(err));
+        const SignatureInfo sig = f->signature();
+        qInfo("%s: %s %s", qPrintable(names.first()), qPrintable(sig.subject), qPrintable(sig.detail));
+        QVERIFY(!sig.subject.isEmpty());                                   // Windows does find a signer
+        Channel test = testChannel();
+        test.publisher = sig.subject;
+        QVERIFY(!verify(*f, installerFor(bytes), release(true), test, Scope::User).ok);
+    }
+
+    void aFeedSizeOverTheLimitIsRefusedHereToo()
+    {
+        QTemporaryDir dir;
+        QString err;
+        auto f = VerifiedFile::open(writeFile(dir.filePath(QStringLiteral("a.exe")), "x"), &err);
+        QVERIFY2(f, qPrintable(err));
+        for (const qint64 size : {kMaxInstallerBytes + 1, qint64(0), qint64(-1)}) {
+            Installer in = installerFor("x");
+            in.size = size;
+            const Verdict v = verify(*f, in, release(), testChannel(), Scope::User);
+            QVERIFY(!v.ok);
+            QVERIFY2(v.reason.contains(u"no usable checksum or size"), qPrintable(v.reason));
+        }
+    }
+
     void wrongChecksumOrSizeIsRefused()
     {
         QTemporaryDir dir;

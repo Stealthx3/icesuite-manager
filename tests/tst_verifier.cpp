@@ -292,9 +292,8 @@ private slots:
         QVERIFY(w.open(QIODevice::WriteOnly | QIODevice::Append));
     }
 
-    // The next two show what holding the file does NOT do. They pass while the weakness exists; the installer runner's
-    // private folder is what covers it.
-    void limitAnEarlierWritableMappingStillChangesTheBytes()
+    // Measured, not documented by Microsoft: if this ever fails, a mapped file can change after it was checked.
+    void aFileSomeoneMappedForWritingCantBeChecked()
     {
         NEEDS_WINDOWS;
 #ifdef Q_OS_WIN
@@ -311,15 +310,16 @@ private slots:
         CloseHandle(h);                                   // only the mapping is left
         QString err;
         auto f = VerifiedFile::open(path, &err);
-        const QByteArray before = f ? f->sha256() : QByteArray();
-        view[0] = 'b';
-        const QByteArray after = f ? f->sha256() : QByteArray();
+        const bool opened = f != nullptr;
         UnmapViewOfFile(view);
+        QVERIFY(!opened);
+        f = VerifiedFile::open(path, &err);               // and once the mapping is gone, it can
         QVERIFY2(f, qPrintable(err));
-        QVERIFY(before != after);
 #endif
     }
 
+    // What holding the file does NOT do. This passes while the weakness exists; the installer runner covers it by
+    // starting the path the handle reports, from its own private folder.
     void limitThePathCanLeadToAnotherFile()
     {
         NEEDS_WINDOWS;

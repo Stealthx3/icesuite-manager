@@ -4,8 +4,9 @@
 // VerifiedFile opens the file once, with read sharing only, and reads size, SHA-256 and signature through that one
 // handle. While it is held, nobody can newly open the file for writing or deleting it. That is less than "the file
 // can't change", and nothing may rely on more:
-//   - a process that mapped the file for writing before we opened it can still change its bytes;
-//   - the handle holds the file, not its path: a folder link on the way can be pointed at another file.
+//   - the handle holds the file, not its path: a folder link on the way can be pointed at another file (tested);
+//   - a process that mapped the file for writing earlier: Windows Server 2025 on NTFS refuses to open such a file here
+//     (tested), but that isn't documented, and other file systems may allow it and let the bytes change.
 // So the check is only as good as the folder the file is in. The installer runner must copy it into a fresh folder
 // only it (or, for all users, only administrators) can write, check that copy, and start it by the path the handle
 // itself reports (P1b).

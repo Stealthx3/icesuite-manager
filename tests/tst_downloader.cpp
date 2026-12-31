@@ -34,7 +34,7 @@ Run download(QNetworkAccessManager &nam, const DownloadPolicy &policy, const QUr
     Downloader d(&nam, policy);
     QSignalSpy ok(&d, &Downloader::finished), bad(&d, &Downloader::failed);
     d.start(url, size, dir, QStringLiteral("installer.exe"));
-    QTest::qWaitFor([&] { return !ok.isEmpty() || !bad.isEmpty(); }, 15000);
+    (void)QTest::qWaitFor([&] { return !ok.isEmpty() || !bad.isEmpty(); }, 15000);
     Run r;
     if (!ok.isEmpty()) r.path = ok.first().first().toString();
     if (!bad.isEmpty()) r.error = bad.first().first().toString();

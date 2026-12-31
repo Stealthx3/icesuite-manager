@@ -6,12 +6,14 @@
 #include "runner.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimeZone>
 
 using namespace icesuite;
 
@@ -149,16 +151,17 @@ private:
     bool m_crashed = false;
 };
 
-// A real installer that doesn't end: say what is running, and stop instead of hanging.
-void stuck()
+// Which installers and uninstallers are running, and since when.
+QByteArray running()
 {
     QProcess list;
     list.start(QStringLiteral("pwsh"), {QStringLiteral("-NoProfile"), QStringLiteral("-Command"),
         QStringLiteral("Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'installer|unins|_iu|setup|\\.tmp|WerFault|tst_' } | "
-                       "ForEach-Object { \"$($_.ProcessId) parent $($_.ParentProcessId) threads $($_.ThreadCount) window '$((Get-Process -Id $_.ProcessId).MainWindowTitle)' $($_.CommandLine)\" }")});
+                       "ForEach-Object { \"$($_.ProcessId) parent $($_.ParentProcessId) since $($_.CreationDate.ToString('HH:mm:ss.fff')) threads $($_.ThreadCount) window '$((Get-Process -Id $_.ProcessId).MainWindowTitle)' $($_.CommandLine)\" }")});
     list.waitForFinished(60000);
-    qFatal("the installer didn't end; running:\n%s", list.readAllStandardOutput().constData());
+    return list.readAllStandardOutput();
 }
+void stuck() { qFatal("the installer didn't end; running:\n%s", running().constData()); }
 
 std::optional<Refusal> refusal(const std::variant<PreparedInstall, Refused> &r)
 {
@@ -197,7 +200,13 @@ class TstRunner : public QObject
             if (code != 0) qWarning("the uninstaller answered %d; its log:\n%s", code, QFile::exists(log) ? readFile(log).constData() : "(none)");
         }
         if (!QTest::qWaitFor([&] { return findInstalled(app).entries.isEmpty(); }, 10000))
-            qFatal("still listed; the uninstaller's log:\n%s", QFile::exists(log) ? readFile(log).constData() : "(none)");
+        {
+            const InstalledApp a = findInstalled(app).entries.value(0);
+            const qint64 ms = qint64(a.changed / 10000) - 11644473600000;
+            qFatal("still listed: version %s, changed %s\nfolder: %s\nrunning:\n%s", qPrintable(a.version),
+                   qPrintable(QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::utc()).toString(QStringLiteral("HH:mm:ss.zzz"))),
+                   qPrintable(QDir(a.location).entryList(QDir::Files).join(u' ')), running().constData());
+        }
     }
 
 private slots:
@@ -587,7 +596,11 @@ private slots:
         }
         QVERIFY(crashed);
         LiveSystem next(data());
+        const quint64 seen = QDateTime::currentMSecsSinceEpoch();
         const auto outcomes = recover(next, [](const QString &) { stuck(); });
+        qInfo("recovered after %lld ms, exit code %lld, at %s; running:\n%s", qint64(QDateTime::currentMSecsSinceEpoch() - seen),
+              outcomes.empty() || !outcomes[0].exitCode ? qint64(-1) : qint64(*outcomes[0].exitCode),
+              qPrintable(QDateTime::currentDateTimeUtc().toString(QStringLiteral("HH:mm:ss.zzz"))), running().constData());
         QCOMPARE(outcomes.size(), size_t(1));
         QCOMPARE(int(outcomes[0].result), int(Result::Installed));
         QVERIFY(next.runFolders().isEmpty() && next.records().isEmpty());

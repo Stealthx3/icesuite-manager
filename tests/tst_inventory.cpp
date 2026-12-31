@@ -140,18 +140,26 @@ private slots:
         QVERIFY(inv.entries[2].scope == Scope::Machine && inv.entries[2].in32BitList && inv.entries[2].version == u"3.0.0");
     }
 
-    void aRewriteWithTheSameContentIsAChange()
+    void whatCountsAsAChange()
     {
-        const QString app = madeUpApp();
-        Entry e(app, HKEY_CURRENT_USER, KEY_WOW64_64KEY);
-        e.text(L"DisplayVersion", QStringLiteral("1.0.0"));
-        const Inventory before = findInstalled(app);
-        QVERIFY(findInstalled(app).entries == before.entries);        // reading changes nothing
+        const QString app = madeUpApp(), version = QStringLiteral("1.0.0");
+        auto look = [&] { return findInstalled(app).entries.value(0); };
+        InstalledApp first;
+        {
+            Entry e(app, HKEY_CURRENT_USER, KEY_WOW64_64KEY);
+            e.text(L"DisplayVersion", version);
+            first = look();
+            QTest::qWait(50);
+            QVERIFY(look() == first);                                  // looking changes nothing
+            e.text(L"DisplayVersion", version);
+            QVERIFY(look() == first);                                  // nor does writing the same value again
+        }
         QTest::qWait(50);
-        e.text(L"DisplayVersion", QStringLiteral("1.0.0"));
-        const Inventory after = findInstalled(app);
-        QCOMPARE(after.entries[0].version, before.entries[0].version);
-        QVERIFY(after.entries[0].changed > before.entries[0].changed);
+        Entry again(app, HKEY_CURRENT_USER, KEY_WOW64_64KEY);          // made anew with the same content, as Inno Setup does
+        again.text(L"DisplayVersion", version);
+        const InstalledApp second = look();
+        QCOMPARE(second.version, first.version);
+        QVERIFY(second.changed > first.changed);
     }
 
     void oddValuesAreLeftEmpty()

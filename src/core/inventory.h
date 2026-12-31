@@ -20,7 +20,9 @@ struct InstalledApp {
     QString version;               // as the installer wrote it; may be empty or not a version at all
     QString location;
     QString uninstallCommand;
-    quint64 changed = 0;           // when the entry last changed; only good for telling "changed" from "not changed"
+    // When the entry last changed; only good for telling "changed" from "not changed". Writing the same values again
+    // doesn't count, but Inno Setup makes the entry anew on every run, so a repair with the same version does (tested).
+    quint64 changed = 0;
 
     friend bool operator==(const InstalledApp &a, const InstalledApp &b)
     {

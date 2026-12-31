@@ -67,7 +67,8 @@ QString CatalogModel::sourceNotice() const
         return tr("The source given for the %1 channel can't be used: it must be an https address.").arg(c.name);
     return tr("Using a different source for the %1 channel: %2\nAnything you install from it runs as you, and can do "
               "whatever you can. Only continue if you trust whoever runs it. Nothing from it can be installed for all users.")
-        .arg(c.name, c.root.toDisplayString());
+        // a local folder's path holds the user's name, and what the window shows can end up in a screenshot or a report
+        .arg(c.name, c.root.isLocalFile() ? tr("a folder on this PC") : c.root.toDisplayString());
 }
 
 void CatalogModel::refresh()

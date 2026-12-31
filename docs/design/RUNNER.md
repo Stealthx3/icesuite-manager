@@ -56,14 +56,17 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
 2. **Take the lock for this app,** held until step 9, so two installs of one app can't overlap.
 3. **Look at what is there now,** for this user and for all users, in the 64- and 32-bit lists: present or not, version,
    folder, and when the entry last changed. **Refuse if a list couldn't be read,** and if the app is installed for all users. If it is open, ask the person to
-   close it. If Windows can't say whether it is open, refuse; an entry whose folder is gone may pass.
+   close it. If Windows can't say whether it is open, refuse and let
+   the person confirm that it is closed, because otherwise a broken entry could never be repaired. An entry whose folder is
+   gone may pass.
 4. **Make a private folder** in the manager's own data folder, named `run-` and 32 random hex digits. It has two folders:
    `setup` for the installer and nothing else, and `temp` for what the installer unpacks. Copy the download in, checking
    that neither is a link.
 5. **Verify the copy** through its held handle, and ask the handle for its real path. Refuse if that is outside the folder.
    Then read the program's own product name and version, as text and without the spaces Inno pads them with. They must be
-   exactly the feed's name and the release's version. icesuite-release promises both; the manager checks them anyway,
-   because a feed can be tampered with. The numeric version fields are never used: they can't tell alpha.1 from alpha.2. A
+   exactly the feed's name and the release's version. icesuite-release promises both, and the check
+   catches mistakes in publishing. **It doesn't protect against a tampered feed:** such a feed can name another app and offer
+   that app's own installer. Only signed feeds do. The numeric version fields are never used: they can't tell alpha.1 from alpha.2. A
    version older than the installed one is refused unless the person asked for it. The same version is allowed, as a repair.
 6. **Tell the person** before starting: "Windows should not ask you for permission during this install. If it does, choose
    No."
@@ -74,7 +77,9 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
    - Write the record (below), then let it run.
 8. **Wait, holding the file, until nothing runs from the private folder any more.** The program we started ending isn't
    enough: Inno's second program does the work, and goes on if someone ends the first. Then the first one's exit code says
-   nothing and isn't used. If it can't be told whether something still runs, the folder and the record stay. After 10 minutes, say it is still running. Never kill it: a half-finished install is worse.
+   nothing and isn't used. If it can't be told whether something still runs, the folder and the record stay. An `installer.exe` or
+   `installer.tmp` that Windows won't let us look at counts as "can't be told": that is how an installer looks once someone
+   gave it another account's administrator rights. After 10 minutes, say it is still running. Never kill it: a half-finished install is worse.
 9. **Check the result** against step 3, then delete the folder and release the lock.
 
 ## What counts as success
@@ -111,6 +116,13 @@ and the installer's process number with its start time (numbers are reused; the 
 - **It doesn't:** do step 9. Without an exit code the best answer is "seems to be installed", with a repair offered.
 - **Then clean up:** delete private folders by their exact name pattern, only directly inside the manager's own folder, never
   through a link, never one a manager holds, and never one something still runs from.
+
+**Finished ones first.** Every record that can be settled at once is, and only then does the manager wait for the rest, all at
+the same time. An installer that hangs holds up no other app. This runs on a worker thread and tells the window about each
+app as soon as it is known; the window never waits for it. Closing the window ends the waiting, not the install.
+
+**What can't be sorted out is named.** If a record can't be opened, or it can't be told whether its installer still runs, the
+person sees: "An earlier install of *App* couldn't be checked. Restart your PC, then open IceSuite Manager again."
 
 The record is removed before the app's lock is released, and read again once the lock is held, so two managers can't judge or
 delete each other's. A record that can't be opened stays. A damaged one is removed, but not while something runs from a folder

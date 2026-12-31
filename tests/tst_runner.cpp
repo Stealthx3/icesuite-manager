@@ -17,11 +17,13 @@
 #include <QTimeZone>
 
 #include <algorithm>
+#include <thread>
 
 #ifndef NOMINMAX
 #  define NOMINMAX
 #endif
 #include <windows.h>
+#include <sddl.h>
 
 using namespace icesuite;
 
@@ -129,6 +131,7 @@ public:
         return {{QStringLiteral("setup.tmp")}, true};
     }
     void pause(int) const override {}
+    int patienceMs() const override { return 1000; }
     std::function<void()> whenLocked;            // what another manager did just before we got the lock
     std::unique_ptr<Hold> lockApp(const QString &app) override
     {
@@ -367,7 +370,7 @@ private slots:
             const auto first = prepare(s, r);
             QVERIFY(!refusal(first));
             QCOMPARE(int(refusal(prepare(other, r)).value()), int(Refusal::Busy));
-            QVERIFY(recover(other).empty());                 // and cleaning up leaves its folder alone
+            QVERIFY(recover(other).outcomes.empty());                 // and cleaning up leaves its folder alone
             QCOMPARE(s.runFolders().size(), qsizetype(1));
             QVERIFY(QFile::exists(std::get<PreparedInstall>(first).program()));
         }
@@ -442,11 +445,11 @@ private slots:
         QVERIFY(w.processAlive);                         // it may still be working
         QCOMPARE(s.runFolders().size(), qsizetype(1));
         QCOMPARE(s.recordedApps().size(), qsizetype(1));
-        QVERIFY(recover(s).empty());                     // still can't: leave it
+        QVERIFY(recover(s).outcomes.empty());                     // still can't: leave it
         QCOMPARE(s.runFolders().size(), qsizetype(1));
         w.waitFails = false;
         w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
-        const auto later = recover(s);
+        const auto later = recover(s).outcomes;
         QCOMPARE(later.size(), size_t(1));
         QCOMPARE(int(later[0].result), int(Result::Installed));
         QVERIFY(s.runFolders().isEmpty() && s.recordedApps().isEmpty());
@@ -486,12 +489,12 @@ private slots:
         TestSystem next(data(), w);
         QCOMPARE(next.runFolders().size(), qsizetype(1));                 // the crash did leave it
         if (result >= 0) QCOMPARE(int(refusal(prepare(next, request)).value()), int(Refusal::Unfinished));
-        const auto outcomes = recover(next);
+        const auto outcomes = recover(next).outcomes;
         QCOMPARE(outcomes.size(), size_t(result >= 0 ? 1 : 0));
         if (result >= 0) QCOMPARE(int(outcomes[0].result), result);
         QVERIFY(next.runFolders().isEmpty());
         QVERIFY(next.recordedApps().isEmpty());
-        QVERIFY(recover(next).empty());
+        QVERIFY(recover(next).outcomes.empty());
         QVERIFY(!refusal(prepare(next, request)));                        // the same version again: a repair
     }
 
@@ -517,7 +520,7 @@ private slots:
         QCOMPARE(s.runFolders().size(), qsizetype(1));
         QCOMPARE(s.recordedApps().size(), qsizetype(1));                       // without it, the folder would be a mere leftover
         w.secondProgram = 0;
-        const auto outcomes = recover(s);
+        const auto outcomes = recover(s).outcomes;
         QCOMPARE(outcomes.size(), size_t(1));
         QCOMPARE(int(outcomes[0].result), int(Result::CantCheck));
         QVERIFY(s.runFolders().isEmpty() && s.recordedApps().isEmpty());
@@ -549,11 +552,13 @@ private slots:
         s.secondUnknown = true;                                           // does anything still run from its folder? no idea
         const auto r = run(s, std::move(std::get<PreparedInstall>(p)));
         QCOMPARE(int(std::get<Outcome>(r).result), int(Result::CantCheck));
-        QVERIFY(recover(s).empty());
+        const auto all = recover(s);
+        QVERIFY(all.outcomes.empty());
+        QCOMPARE(all.unresolved, QStringList{kApp});
         QCOMPARE(s.runFolders().size(), qsizetype(1));
         QCOMPARE(s.recordedApps().size(), qsizetype(1));
         s.secondUnknown = false;
-        QCOMPARE(recover(s).size(), size_t(1));
+        QCOMPARE(recover(s).outcomes.size(), size_t(1));
         QVERIFY(s.runFolders().isEmpty() && s.recordedApps().isEmpty());
     }
 
@@ -567,12 +572,27 @@ private slots:
             const QString path = data() + QStringLiteral("/records/") + kApp + QStringLiteral(".json");
             const HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
             QVERIFY(h != INVALID_HANDLE_VALUE);
-            const auto outcomes = recover(s);
+            const auto all = recover(s);
             CloseHandle(h);
-            QVERIFY(outcomes.empty());
+            QVERIFY(all.outcomes.empty());
+            QCOMPARE(all.unresolved, QStringList{kApp});
         }
         QCOMPARE(s.recordedApps().size(), qsizetype(1));
-        QCOMPARE(recover(s).size(), size_t(1));
+        QCOMPARE(recover(s).outcomes.size(), size_t(1));
+    }
+
+    void aNewerManagersRecordStays()
+    {
+        World w;
+        crashDuringInstall(w);
+        w.processAlive = false;
+        TestSystem s(data(), w);
+        const QByteArray ours = s.readRecord(kApp).bytes;
+        QVERIFY(s.saveRecord(kApp, QByteArray(ours).replace("\"format\": 1", "\"format\": 2")));
+        const auto all = recover(s);
+        QVERIFY(all.outcomes.empty());
+        QCOMPARE(all.unresolved, QStringList{kApp});
+        QCOMPARE(s.recordedApps().size(), qsizetype(1));
     }
 
     void aRecordCantPutTextInTheWindow()
@@ -584,10 +604,78 @@ private slots:
         const QByteArray good = s.readRecord(kApp).bytes;
         QVERIFY(good.contains("1.0.0"));
         QVERIFY(s.saveRecord(kApp, QByteArray(good).replace("\"version\": \"1.0.0\"", "\"version\": \"call 555 now\"")));
-        const auto outcomes = recover(s);
+        const auto outcomes = recover(s).outcomes;
         QCOMPARE(outcomes.size(), size_t(1));
         QCOMPARE(int(outcomes[0].result), int(Result::CantCheck));
         QVERIFY(outcomes[0].version.isEmpty());
+    }
+
+    void thePersonCanSayItIsClosed()
+    {
+        World w;
+        w.entries.entries = {entry(Scope::User, QStringLiteral("0.9.0"), 1)};
+        w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
+        TestSystem s(data(), w);
+        s.open.known = false;
+        InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+        QCOMPARE(int(refusal(prepare(s, r)).value()), int(Refusal::CantTellIfOpen));
+        r.personSaysClosed = true;
+        auto p = prepare(s, r);
+        QVERIFY(!refusal(p));
+        const auto done = run(s, std::move(std::get<PreparedInstall>(p)));
+        QVERIFY(!refusal(done));                                          // nor does run() ask again
+        s.open.names << QStringLiteral("app.exe");                        // but an app that is seen open is open
+        QCOMPARE(int(refusal(prepare(s, r)).value()), int(Refusal::AppIsOpen));
+    }
+
+    void oneThatDoesntEndHoldsUpNoOther()
+    {
+        const QString other = QStringLiteral("icesuite-other");           // after kApp in every list
+        World w;
+        crashDuringInstall(w);
+        TestSystem s(data(), w);
+        // the other app's installer is long gone
+        QVERIFY(s.saveRecord(other, s.readRecord(kApp).bytes.replace("4242", "1").replace(s.runFolders().value(0).toLatin1(), "run-" + QByteArray(32, 'b'))));
+        w.timeouts = 20;
+        QStringList settled, still;
+        const auto outcomes = recover(s, [&](const Outcome &o) { settled << o.app; }, [&](const QString &app) { still << app; }).outcomes;
+        QCOMPARE(settled, QStringList({other, kApp}));                    // each told as soon as it was known
+        QCOMPARE(still, QStringList{kApp});
+        QCOMPARE(outcomes.size(), size_t(2));
+        QCOMPARE(outcomes[0].app, other);
+        QCOMPARE(outcomes[1].app, kApp);
+    }
+
+    void closingTheWindowEndsTheWaitNotTheInstall()
+    {
+        World w;
+        w.timeouts = 1000000;
+        w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
+        {
+            TestSystem s(data(), w);
+            auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+            QVERIFY(!refusal(p));
+            const auto r = run(s, std::move(std::get<PreparedInstall>(p)), [&] { s.stopWaiting(); });
+            QCOMPARE(int(std::get<Outcome>(r).result), int(Result::CantCheck));
+            QVERIFY(recover(s).outcomes.empty());                         // it doesn't start waiting again either
+        }
+        QVERIFY(w.processAlive);
+        w.timeouts = 0;
+        TestSystem next(data(), w);
+        const auto outcomes = recover(next).outcomes;
+        QCOMPARE(outcomes.size(), size_t(1));
+        QCOMPARE(int(outcomes[0].result), int(Result::Installed));
+    }
+
+    void aKilledFirstProgramsCodeIsNeverUsed()
+    {
+        World w;                                                          // the second ends almost at once
+        w.installs = [](World &x) { x.exitCode = 1; x.secondProgram = 1; };
+        w.secondEnds = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
+        TestSystem s(data(), w);
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        const auto r = run(s, std::move(std::get<PreparedInstall>(p)));
+        QCOMPARE(int(std::get<Outcome>(r).result), int(Result::SeemsInstalled));
     }
 
     void theRecordGoesBeforeTheLock()
@@ -609,7 +697,7 @@ private slots:
         w.processAlive = false;
         TestSystem s(data(), w), other(data(), w);
         s.whenLocked = [&] { other.System::removeRecord(kApp); };
-        QVERIFY(recover(s).empty());
+        QVERIFY(recover(s).outcomes.empty());
     }
 
     void recoveringDoesNothingAsAdministrator()
@@ -618,10 +706,10 @@ private slots:
         TestSystem s(data(), w);
         QVERIFY(s.saveRecord(kApp, "{}"));
         s.answer = Elevation::AlwaysElevated;
-        QVERIFY(recover(s).empty());
+        QVERIFY(recover(s).outcomes.empty());
         QCOMPARE(s.recordedApps().size(), qsizetype(1));
         s.answer = Elevation::Normal;
-        const auto outcomes = recover(s);                                 // an unreadable record: said, and gone
+        const auto outcomes = recover(s).outcomes;                                 // an unreadable record: said, and gone
         QCOMPARE(outcomes.size(), size_t(1));
         QCOMPARE(int(outcomes[0].result), int(Result::CantCheck));
         QVERIFY(s.recordedApps().isEmpty());
@@ -664,7 +752,7 @@ private slots:
         QCOMPARE(int(refusal(prepare(real, requestFor(m_download, QStringLiteral("1.0.0")))).value()), int(Refusal::AlwaysElevated));
         QVERIFY(real.runFolders().isEmpty());
         QVERIFY(real.saveRecord(kApp, "{}"));
-        QVERIFY(recover(real).empty());
+        QVERIFY(recover(real).outcomes.empty());
         QCOMPARE(real.recordedApps().size(), qsizetype(1));               // it touched nothing
     }
 
@@ -690,6 +778,46 @@ private slots:
         second.kill();
         QVERIFY(second.waitForFinished());
         QTRY_VERIFY((real.removeRunFolder(f->name), real.runFolders().isEmpty()));
+    }
+
+    // As an installer looks that runs with another account's administrator rights: there, but not to be opened.
+    void anInstallerWeCantOpenMeansCantTell()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_SYSTEM") != u"1") QSKIP("CI only");
+        System real(data());
+        QString error;
+        auto f = real.makeRunFolder(&error);
+        QVERIFY2(f, qPrintable(error));
+        const QString folder = real.runFolderPath(f->name), program = m_dir.filePath(QStringLiteral("installer.exe"));
+        QVERIFY(QFile::copy(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/ping.exe"), program));
+        QProcess p;
+        p.start(program, {QStringLiteral("-n"), QStringLiteral("60"), QStringLiteral("127.0.0.1")});
+        QVERIFY(p.waitForStarted());
+        QVERIFY(real.openPrograms(folder).none());                        // one we can open, and it runs from elsewhere
+        const DWORD id = DWORD(p.processId());
+        HANDLE h = OpenProcess(WRITE_DAC, FALSE, id);
+        QVERIFY(h);
+        PSECURITY_DESCRIPTOR nobody = nullptr;
+        QVERIFY(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(D;;GA;;;WD)", SDDL_REVISION_1, &nobody, nullptr));
+        QVERIFY(SetKernelObjectSecurity(h, DACL_SECURITY_INFORMATION, nobody));
+        LocalFree(nobody);
+        CloseHandle(h);
+        {
+            // GitHub's runner holds the debug privilege, which opens everything; an ordinary program doesn't have it
+            HANDLE token = nullptr;
+            QVERIFY(OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token));
+            TOKEN_PRIVILEGES off{};
+            off.PrivilegeCount = 1;
+            QVERIFY(LookupPrivilegeValueW(nullptr, L"SeDebugPrivilege", &off.Privileges[0].Luid));
+            QVERIFY(AdjustTokenPrivileges(token, FALSE, &off, 0, nullptr, nullptr));
+            CloseHandle(token);
+        }
+        QVERIFY(!OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id));
+        const OpenPrograms seen = real.openPrograms(folder);
+        p.kill();
+        p.waitForFinished();
+        QVERIFY(!seen.known);
+        QVERIFY(real.openPrograms(folder).none());
     }
 
     void messagesHoldNoPath()
@@ -824,12 +952,43 @@ private slots:
         }
         QVERIFY(crashed);
         LiveSystem next(data());
-        const auto outcomes = recover(next, [](const QString &) { stuck(); });
+        const auto outcomes = recover(next, {}, [](const QString &) { stuck(); }).outcomes;
         QCOMPARE(outcomes.size(), size_t(1));
         QCOMPARE(int(outcomes[0].result), int(Result::Installed));
         QCOMPARE(outcomes[0].exitCode.value(), quint32(0));              // it waited for the installer, not only for the entry
         QVERIFY(next.runFolders().isEmpty() && next.recordedApps().isEmpty());
         uninstall(kApp);
+    }
+
+    // Someone ends the installer in Task Manager; its second program goes on and finishes.
+    void aRealInstallWhoseFirstProgramIsEnded()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_INSTALLERS").isEmpty()) QSKIP("ICESUITE_TEST_INSTALLERS not set");
+        const QString app = QStringLiteral("icesuite-live-slow");         // sleeps 8 seconds before it copies its files
+        LiveSystem s(data());
+        auto p = prepare(s, requestFor(installer("slow-1.0.0.exe"), QStringLiteral("1.0.0"), app));
+        QVERIFY(!refusal(p));
+        const QString folder = s.runFolderPath(s.runFolders().value(0));
+        bool ended = false;
+        std::thread killer([&] {
+            for (int i = 0; i < 100 && !ended; ++i) {
+                Sleep(200);
+                if (!s.openPrograms(folder).names.contains(QStringLiteral("installer.tmp"), Qt::CaseInsensitive)) continue;
+                ended = QProcess::execute(QStringLiteral("taskkill"), {QStringLiteral("/F"), QStringLiteral("/IM"), QStringLiteral("installer.exe")}) == 0;
+            }
+        });
+        const auto r = run(s, std::move(std::get<PreparedInstall>(p)), stuck);
+        killer.join();
+        QVERIFY(ended);
+        QVERIFY(std::holds_alternative<Outcome>(r));
+        QCOMPARE(int(std::get<Outcome>(r).result), int(Result::SeemsInstalled));
+        QVERIFY(!std::get<Outcome>(r).exitCode);
+        const Inventory inv = findInstalled(app);
+        QCOMPARE(inv.entries.size(), qsizetype(1));
+        QVERIFY(QFile::exists(QDir(inv.entries[0].location).filePath(QStringLiteral("app.exe"))));
+        QVERIFY(s.recordedApps().isEmpty());
+        QTRY_VERIFY((recover(s), s.runFolders().isEmpty()));              // what the ended program couldn't tidy up goes too
+        uninstall(app);
     }
 
     // Built to demand administrator rights and to ignore /CURRENTUSER. This runner has the rights, so it does install for

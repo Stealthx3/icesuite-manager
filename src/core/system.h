@@ -9,6 +9,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -98,6 +99,11 @@ public:
     // The program with this id and start time, if its file is in `folder`.
     virtual std::unique_ptr<InstallerProcess> findProcess(quint32 id, quint64 startTime, const QString &folder) const;
     virtual void pause(int ms) const;
+
+    // For closing the window: whoever waits for an installer gives up soon, and the installer goes on by itself. The record
+    // stays, so the next start sorts it out. From any thread.
+    void stopWaiting() { m_stop = true; }
+    bool stopped() const { return m_stop; }
     virtual int patienceMs() const { return 10 * 60 * 1000; }                 // then the person is told it still runs
 
     virtual bool saveRecord(const QString &app, const QByteArray &json);
@@ -114,6 +120,7 @@ public:
 
 private:
     QString m_data;
+    std::atomic<bool> m_stop{false};
 };
 
 bool isRunFolderName(const QString &name);

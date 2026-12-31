@@ -55,13 +55,18 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
      install it yourself."
 2. **Take the lock for this app,** held until step 9, so two installs of one app can't overlap.
 3. **Look at what is there now,** for this user and for all users, in the 64- and 32-bit lists: present or not, version,
-   folder, and when the entry last changed. **Refuse if a list couldn't be read,** and if the app is installed for all users. If it is open, ask the person to
-   close it. If Windows can't say whether it is open, refuse and let
-   the person confirm that it is closed, because otherwise a broken entry could never be repaired. An entry whose folder is
-   gone may pass.
+   folder, and when the entry last changed. **Refuse if a list couldn't be read,** and if the app is installed for all users.
+   If it is open, ask the person to close it. If Windows can't say whether it is open, refuse and let the person confirm that
+   it is closed, because otherwise a broken entry could never be repaired. An entry whose folder is gone may pass. A program
+   that Windows won't let us look at, with the name of one in the app's folder, counts as "can't say": that is how the app
+   looks when it is open in another account.
+   - **The rule for that confirmation (`personSaysClosed`):** only the answer to that one question sets it, for that one
+     install. It is never stored, never taken from the command line, and never used for "update all". It doesn't help
+     against an app that is seen open.
 4. **Make a private folder** in the manager's own data folder, named `run-` and 32 random hex digits. It has two folders:
    `setup` for the installer and nothing else, and `temp` for what the installer unpacks. Copy the download in, checking
-   that neither is a link.
+   that neither is a link. The copy is called `installer-` and the first 8 digits of the folder's name, and Inno names its
+   second program after it. So each install has a name of its own.
 5. **Verify the copy** through its held handle, and ask the handle for its real path. Refuse if that is outside the folder.
    Then read the program's own product name and version, as text and without the spaces Inno pads them with. They must be
    exactly the feed's name and the release's version. icesuite-release promises both, and the check
@@ -70,16 +75,18 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
    version older than the installed one is refused unless the person asked for it. The same version is allowed, as a repair.
 6. **Tell the person** before starting: "Windows should not ask you for permission during this install. If it does, choose
    No."
-7. **Start it** with CreateProcess, paused: the path from step 5, the system folder as working folder, a clean environment
+7. **If the window is closing, start nothing.** Checked before the start and once more before the installer may run.
+   **Start it** with CreateProcess, paused: the path from step 5, the system folder as working folder, a clean environment
    whose TEMP is the `temp` folder, no inherited handles. Never ShellExecute or `QProcess::startDetached`, which ask for
    elevation themselves. If Windows says elevation is needed, stop there.
    - Compare the file the process was made from with the held one.
    - Write the record (below), then let it run.
 8. **Wait, holding the file, until nothing runs from the private folder any more.** The program we started ending isn't
    enough: Inno's second program does the work, and goes on if someone ends the first. Then the first one's exit code says
-   nothing and isn't used. If it can't be told whether something still runs, the folder and the record stay. An `installer.exe` or
-   `installer.tmp` that Windows won't let us look at counts as "can't be told": that is how an installer looks once someone
-   gave it another account's administrator rights. After 10 minutes, say it is still running. Never kill it: a half-finished install is worse.
+   nothing and isn't used. Before giving it up, the manager looks again after 100 ms, because a program that just ended may
+   still be listed. If it can't be told whether something still runs, the folder and the record stay. A program with this
+   install's own name (step 4) that Windows won't let us look at counts as "can't be told": that is how an installer looks
+   once someone gave it another account's administrator rights. Other installs' programs don't count. After 10 minutes, say it is still running. Never kill it: a half-finished install is worse.
 9. **Check the result** against step 3, then delete the folder and release the lock.
 
 ## What counts as success
@@ -119,10 +126,13 @@ and the installer's process number with its start time (numbers are reused; the 
 
 **Finished ones first.** Every record that can be settled at once is, and only then does the manager wait for the rest, all at
 the same time. An installer that hangs holds up no other app. This runs on a worker thread and tells the window about each
-app as soon as it is known; the window never waits for it. Closing the window ends the waiting, not the install.
+app as soon as it is known, after cleaning up and unlocking it, so a repair can start at once. The window never waits for it,
+and the calls come from the worker thread. Closing the window ends the waiting, not the install.
 
 **What can't be sorted out is named.** If a record can't be opened, or it can't be told whether its installer still runs, the
-person sees: "An earlier install of *App* couldn't be checked. Restart your PC, then open IceSuite Manager again."
+person sees at once: "An earlier install of *App* couldn't be checked. Restart your PC, then open IceSuite Manager again."
+If a newer manager wrote the record, a restart doesn't help, so it says: "A newer IceSuite Manager started an install of *App*.
+Update IceSuite Manager to finish it." That record and its folder are left alone.
 
 The record is removed before the app's lock is released, and read again once the lock is held, so two managers can't judge or
 delete each other's. A record that can't be opened stays. A damaged one is removed, but not while something runs from a folder
@@ -139,12 +149,7 @@ no other record speaks for: that may be its installer.
 
 ## Uninstalling
 
-Runs the app's own uninstaller with the same steps 1, 2, 3, 7, 8 and 9, and only when the app is listed for this user and the
-uninstaller lies in the app's own folder. Its path always comes from Windows' entry: it is usually `unins000.exe`, but
-`unins001.exe` when an earlier uninstall was still tidying up (seen in a test). **The uninstaller isn't verified:** it is a
-file the user's own programs can change, and nothing vouches for it. That is why it never runs as administrator. Inno's uninstaller finishes its work in a copy of
-itself after the first program has ended. So "gone" means that the entry **and** the app's folder are gone, checked for some
-seconds, and no new install of the app starts before that (a reinstall in between was seen to collide with it). For an app installed for all users, the manager opens Windows' own list instead.
+Has its own page: [UNINSTALL.md](UNINSTALL.md).
 
 ## For all users: what waits
 

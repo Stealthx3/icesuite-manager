@@ -25,3 +25,5 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   manager adds every safety switch itself. Nothing in the window uses it yet.
   After the second security read: an installer the manager may not look at counts as still running, interrupted installs are
   sorted out side by side, and the banner for a different source no longer shows a folder's path.
+  After the third: another account's installer no longer holds up anyone else's install, closing the window starts nothing
+  any more, and what can't be sorted out is told at once, with what helps.

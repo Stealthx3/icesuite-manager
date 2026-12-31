@@ -37,15 +37,9 @@ jobs:
           $env:PATH = "$env:QT_ROOT\bin;$env:PATH"
           $env:ICESUITE_TEST_SIGNED_FILE = "$env:QT_ROOT\bin\Qt6Core.dll"   # a validly signed file from another publisher
           ctest --test-dir build -C Release --output-on-failure
-          if ($LASTEXITCODE) {
-            # run each failing test directly, so its own output and exit code are in the log
-            foreach ($t in Get-ChildItem build -Recurse -Filter "tst_*.exe" | Where-Object { $_.FullName -notmatch '\\CMakeFiles\\' }) {
-              Write-Output "== $($t.Name)"
-              & $t.FullName -v2 2>&1 | Select-Object -Last 60
-              Write-Output "exit code: $LASTEXITCODE (0x$('{0:X8}' -f $LASTEXITCODE))"
-            }
-            throw "tests failed"
-          }
+          $code = $LASTEXITCODE
+          Get-ChildItem build\test-results\*.txt | Get-Content   # every test's own results, passed or failed
+          if ($code) { throw "tests failed" }
       - name: Deploy
         shell: pwsh
         run: |

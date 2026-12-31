@@ -1,0 +1,37 @@
+# icesuite-manager plan
+
+The binding plan is the IceSuite planning folder's `plan/components/manager.md` (Phases, Design, Decisions and Risks).
+This file tracks it as checkboxes. Dates are forecasts; work starts when its dependencies are ready (owner, 24 Dec).
+
+## P0 Skeleton
+- [x] Repository set up locally: GPL-3.0, public identity, devkit 1.3.2 pin, vendored standards, decision log
+- [x] Qt 6 / QML app in a plain QML style (IceTheme's receiver comes later; plan, Risks)
+- [x] Feed parser for feed v1 and the proposed index, tolerant of missing, wrong and newer fields
+- [x] Feed client: `windows/index.json`, then each app's feed; one bad feed never breaks the catalog
+- [x] Unit tests (versions, feed parsing, feed client against a fixture channel)
+- [x] Windows CI workflow (build, tests, deploy, smoke run), ready for when the GitHub repository exists
+- [ ] The four feed fields and `windows/index.json` agreed with icesuite-release (docs/FEED-PROPOSAL.md)
+- [ ] GitHub repository `Stealthx3/icesuite-manager` (the owner's), then CI green
+- [ ] Gate: the app opens in the Windows guest and lists the test channel's apps from `index.json`
+      (the IceSuite look follows with IceTheme's receiver)
+
+## P1 The core
+- [ ] Downloader: resumable or restart, never runs a partial file; size checked
+- [ ] Verifier: SHA-256 against the feed; Authenticode signer against the feed's publisher; unsigned only per the test-channel rule
+- [ ] Installer runner: `.exe` (Inno Setup first, silent arguments and scope from the feed), `.msi`, `.msix`, `.zip`; timeout
+- [ ] Inventory: reads installed apps and versions from Windows' uninstall entries (HKCU and HKLM) by the feed's identity
+- [ ] Install, update and uninstall flows; refuses to update a running app
+- [ ] Gate: the pipeline's sample Qt and Compose apps install, update and uninstall, per user and per machine, in the
+      Windows guest; a wrong checksum and a wrong publisher are both refused. Evidence in `docs/gates/P1.md`
+
+## P2 The interface (waits for IceTheme)
+- [ ] Catalog, app pages, updates, settings, the first-run update question; icereport for failures
+- [ ] Gate: icesuite-lab's crawler walks every screen by mouse, keyboard and pad; preview to the test channel
+
+## P3 Updates and adoption
+- [ ] Self-update; adopting apps installed from GitHub; the logon check; IceFin Player's entry
+- [ ] Gate: the manager updates itself from the preview; a hand-installed sample shows as installed and updates
+
+## P4 1.0
+- [ ] IceBreaker's entry; signed builds through SignPath if approved
+- [ ] Gate: IceFin Player and IceBreaker install and update through the manager from the test channel

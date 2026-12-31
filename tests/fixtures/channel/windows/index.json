@@ -1,0 +1,23 @@
+{
+  "indexVersion": 1,
+  "channel": "test",
+  "updated": "2026-12-20T12:00:00Z",
+  "apps": [
+    {
+      "app": "icesuite-hello-qt",
+      "name": "IceSuite Hello Qt",
+      "summary": "The pipeline's sample Qt app",
+      "feed": "icesuite-hello-qt.json",
+      "version": "0.1.1",
+      "minManagerVersion": "0.1.0"
+    },
+    {
+      "app": "icesuite-hello-compose",
+      "name": "IceSuite Hello Compose",
+      "summary": "The pipeline's sample Compose app",
+      "feed": "icesuite-hello-compose.json",
+      "version": "0.1.0",
+      "minManagerVersion": "0.1.0"
+    }
+  ]
+}

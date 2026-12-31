@@ -1,0 +1,77 @@
+// The IceSuite manager. P0: lists the channel's Windows apps in a plain QML style. The IceSuite look comes from
+// IceTheme's QML receiver once it is released (plan, Risks).
+
+#include "catalogmodel.h"
+#include "feedclient.h"
+
+#include <QCommandLineParser>
+#include <QFile>
+#include <QTimer>
+
+#include <memory>
+#include <QGuiApplication>
+#include <QNetworkAccessManager>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+
+int main(int argc, char *argv[])
+{
+    QGuiApplication app(argc, argv);
+    QGuiApplication::setApplicationName(QStringLiteral("IceSuite Manager"));
+    QGuiApplication::setOrganizationName(QStringLiteral("IceSuite"));
+    QGuiApplication::setApplicationVersion(QStringLiteral(ICESUITE_MANAGER_VERSION));
+    QQuickStyle::setStyle(QStringLiteral("Basic"));  // plain until IceTheme's receiver lands
+
+    QCommandLineParser cli;
+    cli.addHelpOption();
+    cli.addVersionOption();
+    QCommandLineOption channel(QStringLiteral("channel-url"),
+                               QStringLiteral("The channel's site root (default: the test channel)."), QStringLiteral("url"));
+    cli.addOption(channel);
+    QCommandLineOption listAndExit(QStringLiteral("list-and-exit"),
+                                   QStringLiteral("Open, load the catalog, write the listed apps to <file> and quit "
+                                                  "(exit 0 with at least one app; used by CI and the lab)."),
+                                   QStringLiteral("file"));
+    cli.addOption(listAndExit);
+    cli.process(app);
+
+    QNetworkAccessManager nam;
+    icesuite::FeedClient client(&nam);
+    if (cli.isSet(channel)) client.setChannelUrl(QUrl::fromUserInput(cli.value(channel)));
+    CatalogModel catalog(&client);
+
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("catalog"), &catalog);
+    QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
+                     Qt::QueuedConnection);
+    engine.loadFromModule("IceSuite.Manager", "Main");
+    if (cli.isSet(listAndExit)) {
+        const QString out = cli.value(listAndExit);
+        auto written = std::make_shared<bool>(false);
+        auto write = [out, written](const QByteArray &text, int code) {
+            if (*written) return;   // the first result wins (a failed index also ends with finished)
+            *written = true;
+            QFile f(out);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(text);
+            QCoreApplication::exit(code);
+        };
+        QObject::connect(&client, &icesuite::FeedClient::finished, &app, [&, write] {
+            QByteArray text = "window: " + QByteArray(engine.rootObjects().isEmpty() ? "none" : "open") + "\n";
+            text += "channel: " + client.index().channel.toUtf8() + "\n";
+            for (int i = 0; i < catalog.rowCount(); ++i) {
+                const QModelIndex ix = catalog.index(i);
+                text += catalog.data(ix, CatalogModel::AppRole).toString().toUtf8() + ' '
+                      + catalog.data(ix, CatalogModel::VersionRole).toString().toUtf8() + ' '
+                      + (catalog.data(ix, CatalogModel::InstallableRole).toBool() ? "installable" : "listed") + '\n';
+            }
+            for (const QString &p : client.problems()) text += "problem: " + p.toUtf8() + '\n';
+            write(text, catalog.rowCount() > 0 && !engine.rootObjects().isEmpty() ? 0 : 2);
+        });
+        QObject::connect(&client, &icesuite::FeedClient::failed, &app,
+                         [write](const QString &m) { write("failed: " + m.toUtf8() + '\n', 2); });
+        QTimer::singleShot(60000, &app, [write] { write("timeout\n", 3); });
+    }
+    catalog.refresh();
+    return app.exec();
+}

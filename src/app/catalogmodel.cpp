@@ -15,7 +15,9 @@ QString machineArch()
 CatalogModel::CatalogModel(FeedClient *client, QObject *parent) : QAbstractListModel(parent), m_client(client)
 {
     connect(client, &FeedClient::indexLoaded, this, [this] {
-        beginResetModel(); endResetModel();
+        beginResetModel();
+        for (const IndexEntry &e : m_client->index().apps) readInstalled(e.app);
+        endResetModel();
         emit statusChanged();
     });
     connect(client, &FeedClient::feedLoaded, this, [this](const QString &app) {
@@ -37,6 +39,26 @@ CatalogModel::CatalogModel(FeedClient *client, QObject *parent) : QAbstractListM
     });
 }
 
+void CatalogModel::readInstalled(const QString &app)
+{
+    m_installed.insert(app, findInstalled(app));
+}
+
+QString CatalogModel::installedText(const QString &app, const QString &offeredVersion) const
+{
+    const Inventory inv = installed(app);
+    QStringList lines;
+    for (const InstalledApp &a : inv.entries) {
+        const QString version = a.version.isEmpty() ? tr("unknown version") : a.version;
+        QString line = a.scope == Scope::User ? tr("Installed for you: %1").arg(version) : tr("Installed for all users: %1").arg(version);
+        if (!offeredVersion.isEmpty() && compareInstalled(a.version, offeredVersion) == InstalledState::UpdateAvailable)
+            line += tr(" (%1 is available)").arg(offeredVersion);
+        lines << line;
+    }
+    if (!inv.isKnown()) lines << inv.error;
+    return lines.join(u'\n');
+}
+
 QString CatalogModel::sourceNotice() const
 {
     const Channel &c = m_client->channel();
@@ -52,6 +74,7 @@ void CatalogModel::refresh()
 {
     m_failed = false;
     beginResetModel();
+    m_installed.clear();
     m_client->refresh();
     endResetModel();
     emit busyChanged();
@@ -88,6 +111,7 @@ QVariant CatalogModel::data(const QModelIndex &index, int role) const
         const Installer *in = selectInstaller(feed->releases[rel], machineArch());
         return in && in->isInstallable();
     }
+    case InstalledRole: return installedText(e.app, rel >= 0 ? feed->releases[rel].version : QString());
     case NoteRole:
         if (!feed) return tr("Loading…");
         if (rel < 0) return tr("No release this manager can install on this machine");
@@ -99,5 +123,5 @@ QVariant CatalogModel::data(const QModelIndex &index, int role) const
 QHash<int, QByteArray> CatalogModel::roleNames() const
 {
     return {{AppRole, "app"}, {NameRole, "name"}, {SummaryRole, "summary"}, {VersionRole, "version"},
-            {InstallableRole, "installable"}, {NoteRole, "note"}};
+            {InstallableRole, "installable"}, {NoteRole, "note"}, {InstalledRole, "installed"}};
 }

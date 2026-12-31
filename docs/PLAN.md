@@ -31,7 +31,8 @@ This file tracks it as checkboxes. Dates are forecasts; work starts when its dep
       that means offline goes to the coordinating session first)
 - [ ] Before any publisher is pinned: signed feeds (a proposal; the keys are the owner's), product and version checked
       against the release, and the issuer or key in the pin, because SignPath Foundation signs every project as itself
-- [ ] Inventory: reads installed apps and versions from Windows' uninstall entries (HKCU and HKLM) by the feed's identity
+- [x] Inventory: reads installed apps and versions from Windows' uninstall entries (this user and all users, both lists), by
+      a key built from the app's own id; unreadable is never reported as not installed
 - [ ] Install, update and uninstall flows; refuses to update a running app
 - [ ] Gate: the pipeline's sample Qt and Compose apps install, update and uninstall, per user and per machine, in the
       Windows guest; a wrong checksum and a wrong publisher are both refused. Evidence in `docs/gates/P1.md`

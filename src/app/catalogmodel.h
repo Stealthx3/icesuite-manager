@@ -2,6 +2,7 @@
 // The catalog as QML sees it: one row per app on the channel, from the index and, once loaded, its feed.
 
 #include "feedclient.h"
+#include "inventory.h"
 
 #include <QAbstractListModel>
 
@@ -14,7 +15,7 @@ class CatalogModel : public QAbstractListModel
     // Non-empty when the channel's source was overridden: shown in a banner for as long as the window is open.
     Q_PROPERTY(QString sourceNotice READ sourceNotice CONSTANT)
 public:
-    enum Role { AppRole = Qt::UserRole + 1, NameRole, SummaryRole, VersionRole, InstallableRole, NoteRole };
+    enum Role { AppRole = Qt::UserRole + 1, NameRole, SummaryRole, VersionRole, InstallableRole, NoteRole, InstalledRole };
 
     explicit CatalogModel(icesuite::FeedClient *client, QObject *parent = nullptr);
 
@@ -28,6 +29,7 @@ public:
     QString sourceNotice() const;
 
     Q_INVOKABLE void refresh();
+    icesuite::Inventory installed(const QString &app) const { return m_installed.value(app); }
 
 signals:
     void busyChanged();
@@ -35,7 +37,10 @@ signals:
 
 private:
     void setStatus(const QString &s);
+    void readInstalled(const QString &app);
+    QString installedText(const QString &app, const QString &offeredVersion) const;
     icesuite::FeedClient *m_client;
     QString m_status;
     bool m_failed = false;
+    QHash<QString, icesuite::Inventory> m_installed;   // read again with every refresh
 };

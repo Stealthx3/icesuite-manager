@@ -19,3 +19,5 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - P1b.0, after the second review: the manager always adds the installer's scope switch itself; only `.exe` installers
   pass, and only when the file is a program; the 4 MB limit on app lists works (it never did); sources with backslashes
   are refused.
+- P1b.1: the inventory. The window shows which apps are installed, for whom, in which version, and whether a newer one is
+  offered. It only reads.

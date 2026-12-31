@@ -66,6 +66,13 @@ int main(int argc, char *argv[])
                       + catalog.data(ix, CatalogModel::VersionRole).toString().toUtf8() + ' '
                       + (catalog.data(ix, CatalogModel::InstallableRole).toBool() ? "installable" : "listed") + '\n';
             }
+            for (int i = 0; i < catalog.rowCount(); ++i) {
+                const QString app = catalog.data(catalog.index(i), CatalogModel::AppRole).toString();
+                const icesuite::Inventory inv = catalog.installed(app);
+                for (const auto &a : inv.entries)
+                    text += "installed: " + app.toUtf8() + ' ' + a.version.toUtf8() + ' ' + icesuite::scopeName(a.scope).toUtf8() + '\n';
+                if (!inv.isKnown()) text += "installed: " + app.toUtf8() + " unknown, " + inv.error.toUtf8() + '\n';
+            }
             for (const QString &p : client.problems()) text += "problem: " + p.toUtf8() + '\n';
             write(text, catalog.rowCount() > 0 && !engine.rootObjects().isEmpty() ? 0 : 2);
         });

@@ -37,6 +37,7 @@ jobs:
           $env:PATH = "$env:QT_ROOT\bin;$env:PATH"
           $env:ICESUITE_TEST_SIGNED_FILE = "$env:QT_ROOT\bin\Qt6Core.dll"   # a validly signed file from another publisher
           $env:ICESUITE_TEST_MAY_CHANGE_TRUST = "1"   # this runner is thrown away: a test may edit its certificate lists
+          $env:ICESUITE_TEST_MAY_CHANGE_SYSTEM = "1"  # and add made-up entries to the list of installed apps
           ctest --test-dir build -C Release --output-on-failure --no-tests=error
           $code = $LASTEXITCODE
           Get-ChildItem build\test-results\*.txt | Get-Content   # every test's own results, passed or failed
@@ -58,10 +59,16 @@ jobs:
         run: |
           $out = Join-Path $env:RUNNER_TEMP "list.txt"
           $chan = (Resolve-Path tests\fixtures\channel).Path
+          # a made-up older install, so the app has something to find
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\IceSuite.icesuite-hello-qt_is1"
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key DisplayVersion "0.1.0"
           $p = Start-Process dist\IceSuiteManager.exe -ArgumentList "--channel-url", "`"$chan`"", "--list-and-exit", "`"$out`"" -Wait -PassThru
+          Remove-Item $key
           Get-Content $out
           if ($p.ExitCode) { throw "the manager exited $($p.ExitCode)" }
           if (-not (Select-String -Path $out -Pattern "^icesuite-hello-qt 0\.1\.1 installable$" -Quiet)) { throw "the sample app was not listed" }
+          if (-not (Select-String -Path $out -Pattern "^installed: icesuite-hello-qt 0\.1\.0 user$" -Quiet)) { throw "the installed app was not found" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: icesuite-manager-windows-x64

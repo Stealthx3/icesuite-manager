@@ -55,6 +55,7 @@ ApplicationWindow {
                 required property string version
                 required property bool installable
                 required property string note
+                required property string installed
                 width: ListView.view.width
                 ColumnLayout {
                     anchors.fill: parent
@@ -63,6 +64,7 @@ ApplicationWindow {
                         Label { textFormat: Text.PlainText; text: version }
                     }
                     Label { textFormat: Text.PlainText; text: summary; visible: summary.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Label { textFormat: Text.PlainText; text: installed; visible: installed.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true }
                     Label {
                         textFormat: Text.PlainText
                         text: note.length > 0 ? note : (installable ? qsTr("Ready to install (P1)") : qsTr("Listed; the feed doesn't yet say how to install it"))

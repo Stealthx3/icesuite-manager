@@ -1,8 +1,6 @@
 #include "inventory.h"
 #include "version.h"
 
-#include <QRegularExpression>
-
 #ifdef Q_OS_WIN
 #  ifndef NOMINMAX
 #    define NOMINMAX
@@ -11,12 +9,6 @@
 #endif
 
 namespace icesuite {
-
-QString uninstallKeyFor(const QString &app)
-{
-    static const QRegularExpression id(QStringLiteral("\\A[a-z0-9][a-z0-9-]{0,99}\\z"));
-    return id.match(app).hasMatch() ? QStringLiteral("IceSuite.%1_is1").arg(app) : QString();   // Inno Setup adds "_is1"
-}
 
 InstalledState compareInstalled(const QString &installedVersion, const QString &offeredVersion)
 {

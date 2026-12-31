@@ -64,8 +64,8 @@ private slots:
         QVERIFY(in.isInstallable());
         QCOMPARE(in.silentArgs, QStringList({u"/VERYSILENT"_s, u"/SUPPRESSMSGBOXES"_s, u"/NORESTART"_s}));
         QCOMPARE(in.scopes.size(), qsizetype(2));
-        QCOMPARE(installArguments(in, Scope::User).value(), in.silentArgs + QStringList{u"/CURRENTUSER"_s});
-        QCOMPARE(installArguments(in, Scope::Machine).value(), in.silentArgs + QStringList{u"/ALLUSERS"_s});
+        QCOMPARE(installArguments(in, Scope::User).value().join(u' '), u"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /NOCLOSEAPPLICATIONS /CURRENTUSER"_s);
+        QCOMPARE(installArguments(in, Scope::Machine).value().join(u' '), u"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /NOCLOSEAPPLICATIONS /ALLUSERS"_s);
         QCOMPARE(in.identity.uninstallKey, u"IceSuite.icesuite-hello-qt_is1"_s);
         QVERIFY(p.value.publisher.isEmpty());   // absent until SignPath, as in real feeds
     }
@@ -243,6 +243,24 @@ private slots:
         QVERIFY(!installArguments(Installer(), Scope::User).has_value());
         const auto p = parseAppFeed(fixture(u"feeds/v1-today.json"_s));
         QVERIFY(!installArguments(p.value.releases[0].installers[0], Scope::User).has_value());
+    }
+
+    void theManagersSwitchesDontDependOnTheFeed()
+    {
+        Installer in = parseAppFeed(fixture(u"channel/windows/icesuite-hello-qt.json"_s)).value.releases[0].installers[0];
+        in.silentArgs = {u"/SP-"_s};
+        const QString args = installArguments(in, Scope::User).value().join(u' ');
+        QCOMPARE(args, u"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /NOCLOSEAPPLICATIONS /CURRENTUSER /SP-"_s);
+    }
+
+    void aFeedCantNameAnotherProgram()
+    {
+        for (const QString &key : {u"IceSuite.icesuite-hello-compose_is1"_s, u"icesuite.icesuite-hello-qt_is1"_s, u"Firefox"_s}) {
+            const auto p = parseAppFeed(withInstaller(obj(fixture(u"channel/windows/icesuite-hello-qt.json"_s)),
+                                                      [&](QJsonObject &i) { i[u"identity"] = QJsonObject{{u"uninstallKey"_s, key}}; }));
+            QVERIFY(p.ok());
+            QVERIFY2(!p.value.releases[0].installers[0].isInstallable(), qPrintable(key));
+        }
     }
 
     void anExeNeedsAnUninstallKey()

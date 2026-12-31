@@ -108,9 +108,14 @@ Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &index
 bool isAllowedSilentArg(const QString &arg);
 QString scopeSwitch(Scope scope);                          // "/CURRENTUSER" or "/ALLUSERS"
 
+// The key an IceSuite app is listed under in Windows. Always built from the app's own id, so a feed can't point the
+// manager at another program: an installer that names another key isn't installable. Empty when `app` isn't a valid id.
+QString uninstallKeyFor(const QString &app);
+
 // The arguments to start `installer` with for `scope`; nothing when it can't be installed there (never an empty list,
-// which would start it without any switch). The scope switch is
-// always the manager's own: an installer that isn't told may choose all users and ask for administrator rights itself.
+// which would start it without any switch). Every switch that matters for safety is the manager's own, whatever the feed
+// lists: quiet, no restart but tell us (3010), don't close programs, and the scope. An installer that isn't told the scope
+// may choose all users and ask for administrator rights itself.
 std::optional<QStringList> installArguments(const Installer &installer, Scope scope);
 
 // The release the manager should offer: the newest whose minManagerVersion this manager meets and which has an

@@ -1,0 +1,596 @@
+// prepare(), run() and recover(): the decisions against a stand-in installer, then the real Windows layer with real
+// installers, which CI builds and names in ICESUITE_TEST_INSTALLERS.
+//
+// One answer is replaced throughout: whether this program is elevated. GitHub's runner always is, and the product refuses
+// there. There is no switch for that in the product; elevatedMeansNo() checks the refusal itself with the real answer.
+#include "runner.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <QTest>
+
+using namespace icesuite;
+
+namespace {
+
+const QString kApp = QStringLiteral("icesuite-live-test");
+
+QByteArray readFile(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) qFatal("can't read %s", qPrintable(path));
+    return f.readAll();
+}
+void writeFile(const QString &path, const QByteArray &bytes)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size()) qFatal("can't write %s", qPrintable(path));
+}
+InstalledApp entry(Scope scope, const QString &version, quint64 changed)
+{
+    InstalledApp a;
+    a.scope = scope;
+    a.version = version;
+    a.location = QStringLiteral("C:\\Somewhere\\");
+    a.changed = changed;
+    return a;
+}
+InstallRequest requestFor(const QString &file, const QString &version, const QString &app = kApp)
+{
+    const QByteArray bytes = readFile(file);
+    InstallRequest r;
+    r.app = app;
+    r.downloadedFile = file;
+    r.installer.arch = QStringLiteral("x64");
+    r.installer.type = QStringLiteral("exe");
+    r.installer.size = bytes.size();
+    r.installer.sha256 = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+    r.installer.silentArgs = {QStringLiteral("/VERYSILENT")};
+    r.installer.scopes = {Scope::User, Scope::Machine};
+    r.installer.identity.uninstallKey = uninstallKeyFor(app);
+    r.release.version = version;
+    r.channel = testChannel();
+    return r;
+}
+
+// The PC the stand-in installer works on. Outlives a "crashed" manager.
+struct World {
+    Inventory entries;
+    bool processAlive = false;
+    quint32 exitCode = 0;
+    std::function<void(World &)> installs;       // what the installer does while it is waited for
+    int timeouts = 0;                            // how often waiting runs out of patience first
+    bool waitFails = false;
+};
+struct Crash {};
+
+class StandInProcess : public InstallerProcess
+{
+public:
+    StandInProcess(World &w, bool ours, bool found) : m_w(w), m_ours(ours), m_free(found) {}
+    ~StandInProcess() override { if (!m_free) m_w.processAlive = false; }       // the real one ends with us until let go
+    quint32 id() const override { return 4242; }
+    quint64 startTime() const override { return 77; }
+    bool runsFile(const VerifiedFile &) const override { return m_ours; }
+    bool letGo() override { return m_free = true; }
+    Wait wait(int) override
+    {
+        if (m_w.waitFails) return Wait::Failed;
+        if (m_w.timeouts > 0) { --m_w.timeouts; return Wait::StillRunning; }
+        if (m_w.processAlive && m_w.installs) m_w.installs(m_w);
+        m_w.processAlive = false;
+        return Wait::Ended;
+    }
+    std::optional<quint32> exitCode() const override { return m_w.exitCode; }
+
+private:
+    World &m_w;
+    bool m_ours, m_free;
+};
+
+class TestSystem : public System
+{
+public:
+    TestSystem(const QString &data, World &w) : System(data), world(w) {}
+    World &world;
+    Elevation answer = Elevation::Normal;
+    QStringList open;
+    QString fileVersion = QStringLiteral("1.0.0");
+    bool startsOurFile = true, needsElevation = false, wontStart = false, recordFails = false;
+    std::optional<Point> crashAt;
+    QStringList lastArguments;
+
+    Elevation elevation() const override { return answer; }
+    Inventory installed(const QString &) const override { return world.entries; }
+    QStringList openPrograms(const QString &) const override { return open; }
+    QString productVersion(const QString &) const override { return fileVersion; }
+    Started startPaused(const QString &, const QStringList &arguments, const QString &) override
+    {
+        lastArguments = arguments;
+        Started s;
+        s.needsElevation = needsElevation;
+        if (needsElevation || wontStart) return s;
+        world.processAlive = true;
+        s.process = std::make_unique<StandInProcess>(world, startsOurFile, false);
+        return s;
+    }
+    std::unique_ptr<InstallerProcess> findProcess(quint32 id, quint64 start) const override
+    {
+        if (!world.processAlive || id != 4242 || start != 77) return nullptr;
+        return std::make_unique<StandInProcess>(world, true, true);
+    }
+    bool saveRecord(const QString &app, const QByteArray &json) override { return !recordFails && System::saveRecord(app, json); }
+    // a crashed program cleans nothing up, whatever its destructors would like
+    void removeRecord(const QString &app) override { if (!m_crashed) System::removeRecord(app); }
+    void removeRunFolder(const QString &name) override { if (!m_crashed) System::removeRunFolder(name); }
+    void reached(Point p) override { if (crashAt == p) { m_crashed = true; throw Crash(); } }
+
+private:
+    bool m_crashed = false;
+};
+
+// Real in everything but the elevation answer.
+class LiveSystem : public System
+{
+public:
+    using System::System;
+    std::optional<Point> crashAt;
+    Elevation elevation() const override { return Elevation::Normal; }
+    void removeRecord(const QString &app) override { if (!m_crashed) System::removeRecord(app); }
+    void removeRunFolder(const QString &name) override { if (!m_crashed) System::removeRunFolder(name); }
+    void reached(Point p) override { if (crashAt == p) { m_crashed = true; throw Crash(); } }
+
+private:
+    bool m_crashed = false;
+};
+
+std::optional<Refusal> refusal(const std::variant<PreparedInstall, Refused> &r)
+{
+    if (const auto *no = std::get_if<Refused>(&r)) { qInfo("refused: %s", qPrintable(no->detail)); return no->why; }
+    return std::nullopt;
+}
+std::optional<Refusal> refusal(const std::variant<Outcome, Refused> &r)
+{
+    if (const auto *no = std::get_if<Refused>(&r)) { qInfo("refused: %s", qPrintable(no->detail)); return no->why; }
+    return std::nullopt;
+}
+void installsFor(World &w, Scope scope, const QString &version) { w.entries.entries = {entry(scope, version, 200)}; }
+
+} // namespace
+Q_DECLARE_METATYPE(icesuite::Inventory)
+
+class TstRunner : public QObject
+{
+    Q_OBJECT
+    QTemporaryDir m_dir;
+    QString m_download;                        // an unsigned program: this one
+
+    QString data() { return m_dir.filePath(QString::fromLatin1(QTest::currentTestFunction()) + u'-' + QString::fromLatin1(QTest::currentDataTag() ? QByteArray(QTest::currentDataTag()).toHex() : "x")); }
+    static QString installer(const char *name) { return QDir(qEnvironmentVariable("ICESUITE_TEST_INSTALLERS")).filePath(QString::fromLatin1(name)); }
+    static void uninstall(const QString &app)
+    {
+        for (const InstalledApp &a : findInstalled(app).entries)
+            QProcess::execute(QDir(a.location).filePath(QStringLiteral("unins000.exe")), {QStringLiteral("/VERYSILENT"), QStringLiteral("/NORESTART")});
+        QTRY_VERIFY_WITH_TIMEOUT(findInstalled(app).entries.isEmpty(), 10000);
+    }
+
+private slots:
+    void initTestCase()
+    {
+        m_download = m_dir.filePath(QStringLiteral("download.exe"));
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), m_download));
+    }
+
+    // --- judging ---
+
+    void judging_data()
+    {
+        QTest::addColumn<Inventory>("before");
+        QTest::addColumn<Inventory>("after");
+        QTest::addColumn<int>("exitCode");           // -1: not known
+        QTest::addColumn<int>("result");
+        const auto inv = [](QList<InstalledApp> l, const QString &error = {}) { Inventory i; i.entries = l; i.error = error; return i; };
+        const auto user = [](const char *v, quint64 t) { return entry(Scope::User, QString::fromLatin1(v), t); };
+        const auto all = [](const char *v, quint64 t) { return entry(Scope::Machine, QString::fromLatin1(v), t); };
+        const auto row = [](const char *name, const Inventory &b, const Inventory &a, int code, Result r) { QTest::newRow(name) << b << a << code << int(r); };
+        row("new", inv({}), inv({user("1.0.0", 2)}), 0, Result::Installed);
+        row("update", inv({user("0.9.0", 1)}), inv({user("1.0.0", 2)}), 0, Result::Installed);
+        row("repair", inv({user("1.0.0", 1)}), inv({user("1.0.0", 2)}), 0, Result::Installed);
+        row("says fine, did nothing", inv({user("1.0.0", 1)}), inv({user("1.0.0", 1)}), 0, Result::NotInstalled);
+        row("says fine, not there", inv({}), inv({}), 0, Result::NotInstalled);
+        row("says fine, another version", inv({}), inv({user("0.9.0", 2)}), 0, Result::NotInstalled);
+        row("restart needed", inv({}), inv({user("1.0.0", 2)}), 3010, Result::InstalledRestartNeeded);
+        row("restart needed, not there", inv({}), inv({}), 3010, Result::NotInstalled);
+        row("restart first", inv({}), inv({}), 8, Result::RestartFirst);
+        row("failed", inv({}), inv({}), 5, Result::Failed);
+        row("failed, though listed", inv({}), inv({user("1.0.0", 2)}), 5, Result::Failed);
+        row("for everyone", inv({}), inv({all("1.0.0", 2)}), 0, Result::InstalledForAllUsers);
+        row("for this user and for everyone", inv({}), inv({user("1.0.0", 2), all("1.0.0", 2)}), 0, Result::InstalledForAllUsers);
+        row("for everyone, changed", inv({all("1.0.0", 1)}), inv({all("1.0.0", 2)}), 0, Result::InstalledForAllUsers);
+        row("for everyone, and it failed", inv({}), inv({all("1.0.0", 2)}), 5, Result::InstalledForAllUsers);
+        row("for everyone, partly readable", inv({}), inv({all("1.0.0", 2)}, QStringLiteral("x")), 0, Result::InstalledForAllUsers);
+        row("unreadable", inv({}), inv({}, QStringLiteral("x")), 0, Result::CantCheck);
+        row("unreadable, though listed", inv({}), inv({user("1.0.0", 2)}, QStringLiteral("x")), 0, Result::CantCheck);
+        row("after a crash, there", inv({}), inv({user("1.0.0", 2)}), -1, Result::Installed);
+        row("after a crash, not there", inv({}), inv({}), -1, Result::Interrupted);
+        row("after a crash, unchanged", inv({user("1.0.0", 1)}), inv({user("1.0.0", 1)}), -1, Result::Interrupted);
+        row("after a crash, for everyone", inv({}), inv({all("1.0.0", 2)}), -1, Result::InstalledForAllUsers);
+    }
+    void judging()
+    {
+        QFETCH(Inventory, before); QFETCH(Inventory, after); QFETCH(int, exitCode); QFETCH(int, result);
+        const auto code = exitCode < 0 ? std::nullopt : std::optional<quint32>(quint32(exitCode));
+        QCOMPARE(int(judge(before, after, QStringLiteral("1.0.0"), code)), result);
+    }
+
+    // --- refusals before anything starts ---
+
+    void refusals_data()
+    {
+        using Change = std::function<void(TestSystem &, InstallRequest &)>;
+        QTest::addColumn<int>("which");
+        QTest::addColumn<int>("why");
+        const auto row = [this](const char *name, Refusal why, Change change) {
+            m_changes.push_back(change);
+            QTest::newRow(name) << int(m_changes.size() - 1) << int(why);
+        };
+        m_changes.clear();
+        row("for all users", Refusal::AllUsers, [](TestSystem &, InstallRequest &r) { r.scope = Scope::Machine; });
+        row("started as administrator", Refusal::StartedElevated, [](TestSystem &s, InstallRequest &) { s.answer = Elevation::StartedElevated; });
+        row("always administrator", Refusal::AlwaysElevated, [](TestSystem &s, InstallRequest &) { s.answer = Elevation::AlwaysElevated; });
+        row("elevation unknown", Refusal::StartedElevated, [](TestSystem &s, InstallRequest &) { s.answer = Elevation::Unknown; });
+        row("feed says nothing about installing", Refusal::NotInstallable, [](TestSystem &, InstallRequest &r) { r.installer.scopes.clear(); });
+        row("another program's entry", Refusal::NotInstallable, [](TestSystem &, InstallRequest &r) { r.installer.identity.uninstallKey = QStringLiteral("Firefox"); });
+        row("not an app id", Refusal::NotInstallable, [](TestSystem &, InstallRequest &r) { r.app = QStringLiteral("..\\x"); });
+        row("interrupted before", Refusal::Unfinished, [](TestSystem &s, InstallRequest &r) { QVERIFY(s.saveRecord(r.app, "{}")); });
+        row("list unreadable", Refusal::CantReadInstalled, [](TestSystem &s, InstallRequest &) { s.world.entries.error = QStringLiteral("no"); });
+        row("there for all users", Refusal::InstalledForAll, [](TestSystem &s, InstallRequest &) { s.world.entries.entries = {entry(Scope::Machine, QStringLiteral("0.9.0"), 1)}; });
+        row("open", Refusal::AppIsOpen, [](TestSystem &s, InstallRequest &) { s.world.entries.entries = {entry(Scope::User, QStringLiteral("0.9.0"), 1)}; s.open = QStringList{QStringLiteral("app.exe")}; });
+        row("older", Refusal::Older, [](TestSystem &s, InstallRequest &) { s.world.entries.entries = {entry(Scope::User, QStringLiteral("1.1.0"), 1)}; });
+        row("installed version unreadable", Refusal::Older, [](TestSystem &s, InstallRequest &) { s.world.entries.entries = {entry(Scope::User, QStringLiteral("?"), 1)}; });
+        row("download gone", Refusal::FolderFailed, [](TestSystem &, InstallRequest &r) { r.downloadedFile += QStringLiteral(".missing"); });
+        row("download longer than the feed says", Refusal::FolderFailed, [](TestSystem &, InstallRequest &r) { r.installer.size -= 1; });
+        row("wrong checksum", Refusal::CheckFailed, [](TestSystem &, InstallRequest &r) { r.installer.sha256[0] = char(r.installer.sha256[0] ^ 1); });
+        row("another version in the file", Refusal::WrongVersion, [](TestSystem &s, InstallRequest &) { s.fileVersion = QStringLiteral("0.9.0"); });
+        row("no version in the file", Refusal::WrongVersion, [](TestSystem &s, InstallRequest &) { s.fileVersion.clear(); });
+    }
+    void refusals()
+    {
+        QFETCH(int, which); QFETCH(int, why);
+        World w;
+        TestSystem s(data(), w);
+        InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+        m_changes[size_t(which)](s, r);
+        const auto no = refusal(prepare(s, r));
+        QVERIFY(no.has_value());
+        QCOMPARE(int(*no), why);
+        QVERIFY(s.runFolders().isEmpty());               // nothing left behind
+        QVERIFY(s.lastArguments.isEmpty());              // nothing started
+    }
+
+    void askedForOlderIsAllowed()
+    {
+        World w;
+        w.entries.entries = {entry(Scope::User, QStringLiteral("1.1.0"), 1)};
+        TestSystem s(data(), w);
+        InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+        r.personAskedForOlder = true;
+        QVERIFY(!refusal(prepare(s, r)));
+    }
+
+    void oneInstallOfAnAppAtATime()
+    {
+        World w;
+        TestSystem s(data(), w), other(data(), w);
+        const InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+        {
+            const auto first = prepare(s, r);
+            QVERIFY(!refusal(first));
+            QCOMPARE(int(refusal(prepare(other, r)).value()), int(Refusal::Busy));
+            QVERIFY(recover(other).empty());                 // and cleaning up leaves its folder alone
+            QCOMPARE(s.runFolders().size(), qsizetype(1));
+            QVERIFY(QFile::exists(std::get<PreparedInstall>(first).program()));
+        }
+        QVERIFY(s.runFolders().isEmpty());
+        QVERIFY(!refusal(prepare(other, r)));
+    }
+
+    // --- refusals and results of running ---
+
+    void refusalsAtTheStart_data()
+    {
+        QTest::addColumn<int>("which");
+        QTest::addColumn<int>("why");
+        const auto row = [this](const char *name, Refusal why, std::function<void(TestSystem &, InstallRequest &)> change) {
+            m_changes.push_back(change);
+            QTest::newRow(name) << int(m_changes.size() - 1) << int(why);
+        };
+        m_changes.clear();
+        row("elevated meanwhile", Refusal::StartedElevated, [](TestSystem &s, InstallRequest &) { s.answer = Elevation::StartedElevated; });
+        row("installed meanwhile", Refusal::Changed, [](TestSystem &s, InstallRequest &) { installsFor(s.world, Scope::User, QStringLiteral("1.0.0")); });
+        row("for all users meanwhile", Refusal::InstalledForAll, [](TestSystem &s, InstallRequest &) { installsFor(s.world, Scope::Machine, QStringLiteral("1.0.0")); });
+        row("needs administrator rights", Refusal::NeedsElevation, [](TestSystem &s, InstallRequest &) { s.needsElevation = true; });
+        row("doesn't start", Refusal::NotStarted, [](TestSystem &s, InstallRequest &) { s.wontStart = true; });
+        row("another file started", Refusal::NotStarted, [](TestSystem &s, InstallRequest &) { s.startsOurFile = false; });
+        row("no record possible", Refusal::NotStarted, [](TestSystem &s, InstallRequest &) { s.recordFails = true; });
+    }
+    void refusalsAtTheStart()
+    {
+        QFETCH(int, which); QFETCH(int, why);
+        World w;
+        w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("9.9.9")); };
+        TestSystem s(data(), w);
+        InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+        auto p = prepare(s, r);
+        QVERIFY(!refusal(p));
+        m_changes[size_t(which)](s, r);
+        const auto no = refusal(run(s, std::move(std::get<PreparedInstall>(p))));
+        QVERIFY(no.has_value());
+        QCOMPARE(int(*no), why);
+        QVERIFY(!w.processAlive);                        // what was started paused is gone
+        QVERIFY(s.runFolders().isEmpty());
+        QVERIFY(s.records().isEmpty());
+    }
+
+    void aRunEndsWithItsResultAndNothingLeft()
+    {
+        World w;
+        w.timeouts = 3;
+        w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
+        TestSystem s(data(), w);
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        QVERIFY(!refusal(p));
+        int told = 0;
+        const auto r = run(s, std::move(std::get<PreparedInstall>(p)), [&] { ++told; });
+        QVERIFY(std::holds_alternative<Outcome>(r));
+        QCOMPARE(int(std::get<Outcome>(r).result), int(Result::Installed));
+        QCOMPARE(told, 1);                               // "still running" is said once
+        QVERIFY(s.lastArguments.contains(QStringLiteral("/CURRENTUSER")) && s.lastArguments.contains(QStringLiteral("/NORESTART")));
+        QVERIFY(s.runFolders().isEmpty());
+        QVERIFY(s.records().isEmpty());
+        QVERIFY(!refusal(prepare(s, requestFor(m_download, QStringLiteral("1.0.0")))));     // the lock is free again
+    }
+
+    void whenWaitingFailsNothingIsCleanedUp()
+    {
+        World w;
+        w.waitFails = true;
+        TestSystem s(data(), w);
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        const auto r = run(s, std::move(std::get<PreparedInstall>(p)));
+        QCOMPARE(int(std::get<Outcome>(r).result), int(Result::CantCheck));
+        QVERIFY(w.processAlive);                         // it may still be working
+        QCOMPARE(s.runFolders().size(), qsizetype(1));
+        QCOMPARE(s.records().size(), qsizetype(1));
+        QVERIFY(recover(s).empty());                     // still can't: leave it
+        QCOMPARE(s.runFolders().size(), qsizetype(1));
+        w.waitFails = false;
+        w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
+        const auto later = recover(s);
+        QCOMPARE(later.size(), size_t(1));
+        QCOMPARE(int(later[0].result), int(Result::Installed));
+        QVERIFY(s.runFolders().isEmpty() && s.records().isEmpty());
+    }
+
+    // --- crashes ---
+
+    void crashes_data()
+    {
+        QTest::addColumn<int>("point");
+        QTest::addColumn<bool>("powerCut");              // the installer is gone too
+        QTest::addColumn<int>("result");                 // -1: nothing to report
+        using P = System::Point;
+        QTest::newRow("before the record") << int(P::Started) << false << -1;
+        QTest::newRow("after the record, before it may run") << int(P::Recorded) << false << int(Result::Interrupted);
+        QTest::newRow("during the install, it goes on") << int(P::LetGo) << false << int(Result::Installed);
+        QTest::newRow("during the install, power cut") << int(P::LetGo) << true << int(Result::Interrupted);
+        QTest::newRow("after the install") << int(P::Ended) << false << int(Result::Installed);
+        QTest::newRow("before the clean-up") << int(P::Judged) << false << int(Result::Installed);
+    }
+    void crashes()
+    {
+        QFETCH(int, point); QFETCH(bool, powerCut); QFETCH(int, result);
+        World w;
+        w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
+        const InstallRequest request = requestFor(m_download, QStringLiteral("1.0.0"));
+        bool crashed = false;
+        {
+            TestSystem s(data(), w);
+            s.crashAt = System::Point(point);
+            auto p = prepare(s, request);
+            QVERIFY(!refusal(p));
+            try { (void)run(s, std::move(std::get<PreparedInstall>(p))); } catch (const Crash &) { crashed = true; }
+        }
+        QVERIFY(crashed);
+        if (powerCut) w.processAlive = false;
+        TestSystem next(data(), w);
+        QCOMPARE(next.runFolders().size(), qsizetype(1));                 // the crash did leave it
+        if (result >= 0) QCOMPARE(int(refusal(prepare(next, request)).value()), int(Refusal::Unfinished));
+        const auto outcomes = recover(next);
+        QCOMPARE(outcomes.size(), size_t(result >= 0 ? 1 : 0));
+        if (result >= 0) QCOMPARE(int(outcomes[0].result), result);
+        QVERIFY(next.runFolders().isEmpty());
+        QVERIFY(next.records().isEmpty());
+        QVERIFY(recover(next).empty());
+        QVERIFY(!refusal(prepare(next, request)));                        // the same version again: a repair
+    }
+
+    void recoveringDoesNothingAsAdministrator()
+    {
+        World w;
+        TestSystem s(data(), w);
+        QVERIFY(s.saveRecord(kApp, "{}"));
+        s.answer = Elevation::AlwaysElevated;
+        QVERIFY(recover(s).empty());
+        QCOMPARE(s.records().size(), qsizetype(1));
+        s.answer = Elevation::Normal;
+        const auto outcomes = recover(s);                                 // an unreadable record: said, and gone
+        QCOMPARE(outcomes.size(), size_t(1));
+        QCOMPARE(int(outcomes[0].result), int(Result::CantCheck));
+        QVERIFY(s.records().isEmpty());
+    }
+
+    // --- the real Windows layer ---
+
+    void elevatedMeansNo()
+    {
+        const System real(data());
+        const Elevation e = real.elevation();
+        QVERIFY(e != Elevation::Unknown);
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_SYSTEM") == u"1") QVERIFY(e == Elevation::AlwaysElevated);   // GitHub's runner
+    }
+
+    void cleaningUpNeverFollowsALink()
+    {
+        System real(data());
+        QString error;
+        auto f = real.makeRunFolder(&error);
+        QVERIFY2(f, qPrintable(error));
+        const QString outside = data() + QStringLiteral("-outside");
+        QVERIFY(QDir().mkpath(outside));
+        writeFile(outside + QStringLiteral("/keep.txt"), "x");
+        QCOMPARE(QProcess::execute(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"),
+                                                           QDir::toNativeSeparators(f->temp + QStringLiteral("/link")), QDir::toNativeSeparators(outside)}), 0);
+        real.removeRunFolder(f->name);
+        QCOMPARE(real.runFolders().size(), qsizetype(1));                 // in use: left alone
+        f->inUse.reset();
+        real.removeRunFolder(f->name);
+        QVERIFY(real.runFolders().isEmpty());
+        QVERIFY(QFile::exists(outside + QStringLiteral("/keep.txt")));
+        // a link that has the name of a run folder is no run folder
+        const QString name = QStringLiteral("run-") + QString(32, u'a');
+        QCOMPARE(QProcess::execute(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"),
+                                                           QDir::toNativeSeparators(data() + QStringLiteral("/runs/") + name), QDir::toNativeSeparators(outside)}), 0);
+        real.removeRunFolder(name);
+        QVERIFY(QFile::exists(outside + QStringLiteral("/keep.txt")));
+        QDir().rmdir(data() + QStringLiteral("/runs/") + name);
+    }
+
+    void aLinkIsNoDownload()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_SYSTEM") != u"1") QSKIP("making a file link needs administrator rights; CI only");
+        World w;
+        TestSystem s(data(), w);
+        const QString link = m_dir.filePath(QStringLiteral("link.exe"));
+        QCOMPARE(QProcess::execute(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("mklink"), QDir::toNativeSeparators(link), QDir::toNativeSeparators(m_download)}), 0);
+        QCOMPARE(int(refusal(prepare(s, requestFor(link, QStringLiteral("1.0.0")))).value()), int(Refusal::FolderFailed));
+    }
+
+    void aPausedProgramEndsWithUsAndGetsACleanEnvironment()
+    {
+        System real(data());
+        QVERIFY(QDir().mkpath(data()));
+        qputenv("ICESUITE_TEST_LEAK", "1");
+        qputenv("__COMPAT_LAYER", "RunAsInvoker");
+        const QString cmd = qEnvironmentVariable("SystemRoot") + QStringLiteral("\\System32\\cmd.exe"), out = QDir::toNativeSeparators(data() + QStringLiteral("/env.txt"));
+        const QStringList args{QStringLiteral("/c"), QStringLiteral("set>") + out};
+        QVERIFY2(!out.contains(u' '), "the test's own folder has a space");
+        quint32 id = 0;
+        quint64 start = 0;
+        {
+            auto s = real.startPaused(cmd, args, m_dir.path());
+            QVERIFY2(s.process, qPrintable(s.error));
+            id = s.process->id();
+            start = s.process->startTime();
+            QVERIFY(real.findProcess(id, start) != nullptr);
+            QVERIFY(real.findProcess(id, start + 1) == nullptr);          // the same number, another program
+            QVERIFY(s.process->wait(200) == InstallerProcess::Wait::StillRunning);
+        }
+        QTRY_VERIFY(!real.findProcess(id, start) || real.findProcess(id, start)->wait(0) == InstallerProcess::Wait::Ended);
+        QVERIFY(!QFile::exists(out));                                     // it never ran
+        auto s = real.startPaused(cmd, args, m_dir.path());
+        QVERIFY2(s.process, qPrintable(s.error));
+        QVERIFY(s.process->letGo());
+        QVERIFY(s.process->wait(20000) == InstallerProcess::Wait::Ended);
+        QCOMPARE(s.process->exitCode().value(), quint32(0));
+        const QString env = QString::fromLocal8Bit(readFile(out));
+        QVERIFY2(env.contains(QStringLiteral("TEMP=") + QDir::toNativeSeparators(m_dir.path()), Qt::CaseInsensitive), qPrintable(env));
+        QVERIFY(!env.contains(u"ICESUITE_TEST_LEAK") && !env.contains(u"__COMPAT_LAYER"));
+        QVERIFY(env.contains(u"SystemRoot=", Qt::CaseInsensitive) && env.contains(u"LOCALAPPDATA=", Qt::CaseInsensitive));
+        qunsetenv("__COMPAT_LAYER");
+    }
+
+    // --- real installers ---
+
+    void aRealAppInstallsRepairsAndUpdates()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_INSTALLERS").isEmpty()) QSKIP("ICESUITE_TEST_INSTALLERS not set");
+        LiveSystem s(data());
+        const auto install = [&](const char *file, const QString &version, bool older = false) -> std::variant<Outcome, Refused> {
+            InstallRequest r = requestFor(installer(file), version);
+            r.personAskedForOlder = older;
+            auto p = prepare(s, r);
+            if (auto *no = std::get_if<Refused>(&p)) return *no;
+            return run(s, std::move(std::get<PreparedInstall>(p)));
+        };
+        const auto result = [](const std::variant<Outcome, Refused> &r) {
+            if (const auto *no = std::get_if<Refused>(&r)) { qWarning("refused %d: %s", int(no->why), qPrintable(no->detail)); return -1; }
+            return int(std::get<Outcome>(r).result);
+        };
+        QCOMPARE(result(install("good-1.0.0.exe", QStringLiteral("1.0.0"))), int(Result::Installed));
+        QCOMPARE(result(install("good-1.0.0.exe", QStringLiteral("1.0.0"))), int(Result::Installed));       // a repair
+        QCOMPARE(int(refusal(install("good-1.0.0.exe", QStringLiteral("9.0.0"))).value()), int(Refusal::WrongVersion));
+        QCOMPARE(result(install("good-1.1.0.exe", QStringLiteral("1.1.0"))), int(Result::Installed));       // an update
+        QCOMPARE(int(refusal(install("good-1.0.0.exe", QStringLiteral("1.0.0"))).value()), int(Refusal::Older));
+        const Inventory inv = findInstalled(kApp);
+        QCOMPARE(inv.entries.size(), qsizetype(1));
+        QVERIFY(inv.entries[0].scope == Scope::User);
+        QCOMPARE(inv.entries[0].version, QStringLiteral("1.1.0"));
+        {
+            QProcess open;                                                // the app is a copy of ping.exe
+            open.start(QDir(inv.entries[0].location).filePath(QStringLiteral("app.exe")), {QStringLiteral("-n"), QStringLiteral("60"), QStringLiteral("127.0.0.1")});
+            QVERIFY(open.waitForStarted());
+            QCOMPARE(int(refusal(install("good-1.1.0.exe", QStringLiteral("1.1.0"))).value()), int(Refusal::AppIsOpen));
+            open.kill();
+            open.waitForFinished();
+        }
+        QVERIFY(s.runFolders().isEmpty() && s.records().isEmpty());
+        uninstall(kApp);
+    }
+
+    void aRealInstallSurvivesOurCrash()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_INSTALLERS").isEmpty()) QSKIP("ICESUITE_TEST_INSTALLERS not set");
+        bool crashed = false;
+        {
+            LiveSystem s(data());
+            s.crashAt = System::Point::LetGo;
+            auto p = prepare(s, requestFor(installer("good-1.0.0.exe"), QStringLiteral("1.0.0")));
+            QVERIFY(!refusal(p));
+            try { (void)run(s, std::move(std::get<PreparedInstall>(p))); } catch (const Crash &) { crashed = true; }
+        }
+        QVERIFY(crashed);
+        LiveSystem next(data());
+        const auto outcomes = recover(next);
+        QCOMPARE(outcomes.size(), size_t(1));
+        QCOMPARE(int(outcomes[0].result), int(Result::Installed));
+        QVERIFY(next.runFolders().isEmpty() && next.records().isEmpty());
+        uninstall(kApp);
+    }
+
+    // Built to demand administrator rights and to ignore /CURRENTUSER. This runner has the rights, so it does install for
+    // everyone, and that must be noticed.
+    void anInstallForEveryoneIsNoticed()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_INSTALLERS").isEmpty()) QSKIP("ICESUITE_TEST_INSTALLERS not set");
+        const QString app = QStringLiteral("icesuite-live-admin");
+        LiveSystem s(data());
+        auto p = prepare(s, requestFor(installer("admin-1.0.0.exe"), QStringLiteral("1.0.0"), app));
+        QVERIFY(!refusal(p));
+        const auto r = run(s, std::move(std::get<PreparedInstall>(p)));
+        QVERIFY(std::holds_alternative<Outcome>(r));
+        QCOMPARE(int(std::get<Outcome>(r).result), int(Result::InstalledForAllUsers));
+        QCOMPARE(int(refusal(prepare(s, requestFor(installer("admin-1.0.0.exe"), QStringLiteral("1.0.0"), app))).value()), int(Refusal::InstalledForAll));
+        uninstall(app);
+    }
+
+private:
+    std::vector<std::function<void(TestSystem &, InstallRequest &)>> m_changes;
+};
+
+QTEST_GUILESS_MAIN(TstRunner)
+#include "tst_runner.moc"

@@ -27,6 +27,15 @@ void FeedClient::refresh()
     m_feeds.clear();
     m_problems.clear();
     m_pending = 0;
+    if (m_channel.root.isEmpty()) {          // a source that was refused: say so, and load nothing
+        const quint64 gen = m_generation;
+        QMetaObject::invokeMethod(this, [this, gen] {
+            if (gen != m_generation) return;
+            emit failed(tr("The channel's source can't be used: it must be an https address"));
+            emit finished();
+        }, Qt::QueuedConnection);
+        return;
+    }
     const QUrl url = m_channel.root.resolved(QUrl(QStringLiteral("windows/index.json")));
     get(url, [this](QNetworkReply *r) { onIndex(r); });
 }

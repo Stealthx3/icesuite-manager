@@ -16,17 +16,27 @@ This file tracks it as checkboxes. Dates are forecasts; work starts when its dep
       (the IceSuite look follows with IceTheme's receiver)
 
 ## P1 The core
-- [x] Channel override marked in the window and never allowed to install per machine; feeds checked after redirects;
-      percent-encoded `..` refused
+- [x] Channel override: https only (or this machine), marked in the window with what it means; feeds checked after
+      redirects; percent-encoded `..` refused
 - [x] Downloader: own host allow-list (GitHub release assets, the channel), every redirect hop checked; resumes or
       restarts; a partial file never gets its final name; never more bytes than the feed says
-- [x] Verifier: one held handle (read sharing only) for size, SHA-256 and Authenticode; signer must equal the channel's
-      pin; unsigned only per the configured channel's rule; tampered or untrusted signatures refused
+- [x] Verifier: size, SHA-256 and Authenticode through one held handle; signer must equal the channel's pin; unsigned
+      means a well-formed program with no signature; tampered, untrusted, malformed or appended-to files refused
+- [ ] Nothing unsigned, and nothing from a different source, is ever installed for all users (`verify()` refuses it;
+      done when the runner can't start anything without that verdict)
 - [ ] Installer runner: `.exe` (Inno Setup first, silent arguments and scope from the feed), `.msi`, `.msix`, `.zip`; timeout
+- [ ] Runner, the file it starts: a fresh private folder per run (only administrators can write it for all users),
+      reparse points refused, the copy verified there and started by the path its handle reports, no DLL beside it
+- [ ] Runner, revocation: build and check the chain ourselves; unknown revocation refused for all-user installs (what
+      that means offline goes to the coordinating session first)
+- [ ] Before any publisher is pinned: signed feeds (a proposal; the keys are the owner's), product and version checked
+      against the release, and the issuer or key in the pin, because SignPath Foundation signs every project as itself
 - [ ] Inventory: reads installed apps and versions from Windows' uninstall entries (HKCU and HKLM) by the feed's identity
 - [ ] Install, update and uninstall flows; refuses to update a running app
 - [ ] Gate: the pipeline's sample Qt and Compose apps install, update and uninstall, per user and per machine, in the
       Windows guest; a wrong checksum and a wrong publisher are both refused. Evidence in `docs/gates/P1.md`
+      **Open:** the samples are unsigned, so by the 31 Dec ruling they can't be installed per machine. Until that is
+      settled, the per-machine half can only show the refusal
 
 ## P2 The interface (waits for IceTheme)
 - [ ] Catalog, app pages, updates, settings, the first-run update question; icereport for failures

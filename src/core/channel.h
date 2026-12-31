@@ -14,8 +14,8 @@ struct Channel {
     bool overridden = false;    // the root was replaced (--channel-url or ICESUITE_MANAGER_CHANNEL_URL)
 
     bool allowsUnsigned() const { return name == u"test"; }
-    // An overridden channel is someone else's site under this channel's name: the window says so, and nothing from
-    // it may install per machine (no admin prompt for a source the manager wasn't built to trust).
+    // An overridden channel is someone else's site under this channel's name: the window says so, and verify()
+    // refuses everything from it for a per-machine install.
     bool allowsElevated() const { return !overridden; }
 };
 
@@ -23,8 +23,17 @@ struct Channel {
 // its name and publisher pin can't.
 Channel testChannel();
 
-// Replaces the channel's root, marking it overridden.
-void overrideRoot(Channel &channel, const QUrl &root);
+// Reads a source given by hand (--channel-url, the environment): an absolute local folder, or a complete address.
+// Nothing is guessed: "example.org" has no scheme and is not turned into http.
+QUrl sourceFromText(const QString &text);
+
+// Whether a channel may be read from here: https; or, for tests and the lab, a local folder (never a network share)
+// or plain http to this machine.
+bool isAcceptableRoot(const QUrl &root);
+
+// Replaces the channel's root, marking it overridden. A root that isn't acceptable leaves the channel without one
+// (nothing loads, and it never falls back to the built-in site) and returns false.
+bool overrideRoot(Channel &channel, const QUrl &root);
 
 // True when `url` is on the channel's site: same scheme, host and port, no user info, and a fully decoded path under
 // the root's path with no ".." segment and no backslash (so "%2e%2e" and "..%2f" can't climb out).

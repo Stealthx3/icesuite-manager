@@ -4,7 +4,7 @@
 //
 // The file is written as <name>.partial and renamed to <name> only when exactly the expected number of bytes has
 // arrived, so a partial download can never be mistaken for an installer. An interrupted download resumes with a
-// Range request when the server honours it, and starts over when it doesn't.
+// Range request when the server honours it, and starts over when it doesn't. Only a 200 or 206 answer counts.
 
 #include "channel.h"
 

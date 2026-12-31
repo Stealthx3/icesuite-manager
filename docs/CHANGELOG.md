@@ -11,3 +11,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   fields and `windows/index.json`) and feed client; unit tests; Windows CI.
 - P1a: the downloader and the verifier (SHA-256 and Authenticode through one locked handle, signer pinned per
   channel); a banner and no per-machine installs when the channel's source is overridden; redirect checks.
+- P1a.2, after the security review: a feed may pass only listed switches to an installer; a different source must be
+  https or this machine; nothing unsigned and nothing from a different source passes for an all-user install; a strict
+  reader of the program's own header, which also refuses data appended after a signature (CVE-2013-3900); a size
+  limit, and only 200 or 206 counts as a download; feed text is always shown as plain text; a failed app list keeps
+  its reason on screen.

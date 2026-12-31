@@ -23,9 +23,11 @@ write them from the app's release manifest.
 - Required for `type: "exe"`. For `msi`, `msix` and `zip` the manager knows how to run them quietly (`msiexec /qn`
   with a log, the package manager API, unpacking), so the field is absent there.
 - For the shared Inno Setup script (`tools/windows/installer.iss`), `windows.yml` writes the value above.
-- **Every argument is restricted** (here and in `scopes`): it starts with `/` or `-`, has no control characters or
-  quotes, is 2 to 128 characters long, and a list holds at most 16. icesuite-release's schema states the same
-  pattern, and the manager refuses a list that breaks it, which leaves the installer listed but not installable.
+- **Only listed switches are accepted** (review, 31 Dec): `silentArgs` may hold `/VERYSILENT`, `/SUPPRESSMSGBOXES`,
+  `/NORESTART`, `/NOCANCEL` and `/SP-`; in `scopes`, `user` may hold only `/CURRENTUSER` and `machine` only
+  `/ALLUSERS`. Exact spelling, no repeats, `.exe` only. Nothing that takes a value (`/DIR=`, `/LOG=`, `/LOADINF=`). A
+  new switch needs a manager release first. icesuite-release's schema states the same
+  list; a feed that breaks it leaves the installer listed but not installable.
 
 ### 2. Where it can install: `installers[].scopes`
 

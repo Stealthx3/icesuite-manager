@@ -2,6 +2,7 @@
 // "a missing, wrong or newer-than-understood field, so a feed change can't crash it").
 #include "feed.h"
 
+#include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -113,6 +114,10 @@ private slots:
         QTest::newRow("upper sha") << "sha256" << QJsonValue(QString(64, u'A'));
         QTest::newRow("zero size") << "size" << QJsonValue(0);
         QTest::newRow("fractional size") << "size" << QJsonValue(1.5);
+        QTest::newRow("over the limit") << "size" << QJsonValue(double(kMaxInstallerBytes) + 1);
+        QTest::newRow("2^63") << "size" << QJsonValue(9223372036854775808.0);
+        QTest::newRow("huge") << "size" << QJsonValue(1e300);
+        QTest::newRow("negative") << "size" << QJsonValue(-1);
         QTest::newRow("size string") << "size" << QJsonValue(u"10"_s);
         QTest::newRow("unknown type") << "type" << QJsonValue(u"appx"_s);
         QTest::newRow("unknown arch") << "arch" << QJsonValue(u"x86"_s);
@@ -177,40 +182,62 @@ private slots:
         QVERIFY(checkAgainstChannel(p.value, test).isEmpty());        // equal to the pin
     }
 
-    void installerArgumentsAreRestricted_data()
+    void onlyListedArgumentsReachAnInstaller_data()
     {
-        QTest::addColumn<QString>("arg");
+        QTest::addColumn<QString>("field");
+        QTest::addColumn<QJsonValue>("value");
         QTest::addColumn<bool>("ok");
-        QTest::newRow("inno") << "/VERYSILENT" << true;
-        QTest::newRow("dash") << "--quiet" << true;
-        QTest::newRow("value") << "/LOG=setup.log" << true;
-        QTest::newRow("no switch") << "VERYSILENT" << false;
-        QTest::newRow("bare slash") << "/" << false;
-        QTest::newRow("quote") << "/DIR=\"x\"" << false;
-        QTest::newRow("newline") << "/A\n/B" << false;
-        QTest::newRow("tab") << "/A\tB" << false;
-        QTest::newRow("too long") << (u"/"_s + QString(kMaxArgLength, u'a')) << false;
+        auto silent = [](const char *row, const QStringList &args, bool ok) {
+            QTest::newRow(row) << "silentArgs" << QJsonValue(QJsonArray::fromStringList(args)) << ok;
+        };
+        silent("quiet", {u"/VERYSILENT"_s, u"/SUPPRESSMSGBOXES"_s, u"/NORESTART"_s}, true);
+        silent("log file", {u"/VERYSILENT"_s, u"/LOG=C:\\x"_s}, false);
+        silent("folder", {u"/VERYSILENT"_s, u"/DIR=C:\\x"_s}, false);
+        silent("settings file", {u"/VERYSILENT"_s, u"/LOADINF=x"_s}, false);
+        silent("other case", {u"/verysilent"_s}, false);
+        silent("trailing space", {u"/VERYSILENT "_s}, false);
+        silent("scope hidden in silent", {u"/VERYSILENT"_s, u"/ALLUSERS"_s}, false);
+        silent("twice", {u"/VERYSILENT"_s, u"/VERYSILENT"_s}, false);
+        auto scopes = [](const char *row, const QJsonObject &o, bool ok) {
+            QTest::newRow(row) << "scopes" << QJsonValue(o) << ok;
+        };
+        scopes("both scopes", {{u"user"_s, QJsonArray{u"/CURRENTUSER"_s}}, {u"machine"_s, QJsonArray{u"/ALLUSERS"_s}}}, true);
+        scopes("user that installs for all", {{u"user"_s, QJsonArray{u"/ALLUSERS"_s}}}, false);
+        scopes("folder in a scope", {{u"user"_s, QJsonArray{u"/CURRENTUSER"_s, u"/DIR=x"_s}}}, false);
+        scopes("unknown scope only", {{u"galaxy"_s, QJsonArray{u"/DIR=x"_s}}}, false);
+        QTest::newRow("arguments for an msi") << "type" << QJsonValue(u"msi"_s) << false;
     }
-    void installerArgumentsAreRestricted()
+    void onlyListedArgumentsReachAnInstaller()
     {
-        QFETCH(QString, arg); QFETCH(bool, ok);
-        QCOMPARE(isSafeInstallerArg(arg), ok);
+        QFETCH(QString, field); QFETCH(QJsonValue, value); QFETCH(bool, ok);
+        const QJsonObject f = obj(fixture(u"channel/windows/icesuite-hello-qt.json"_s));
+        const auto p = parseAppFeed(withInstaller(f, [&](QJsonObject &i) { i[field] = value; }));
+        QVERIFY(p.ok());
+        QCOMPARE(p.value.releases[0].installers[0].isInstallable(), ok);
     }
 
-    void unsafeArgumentsMakeAnInstallerNonInstallable()
+    void onlyHttpsOrThisMachineCanBeASource_data()
     {
-        const QJsonObject f = obj(fixture(u"channel/windows/icesuite-hello-qt.json"_s));
-        const auto p = parseAppFeed(withInstaller(f, [](QJsonObject &i) {
-            i[u"silentArgs"] = QJsonArray{u"/VERYSILENT"_s, u"& calc"_s};
-        }));
-        QVERIFY(p.ok());
-        QVERIFY(!p.value.releases[0].installers[0].isInstallable());
-        QJsonArray many;
-        for (int k = 0; k <= kMaxArgs; ++k) many.append(u"/A"_s);
-        const auto q = parseAppFeed(withInstaller(f, [&](QJsonObject &i) {
-            i[u"scopes"] = QJsonObject{{u"user"_s, many}};
-        }));
-        QVERIFY(!q.value.releases[0].installers[0].isInstallable());
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<bool>("ok");
+        QTest::newRow("https") << "https://example.invalid/channel" << true;
+        QTest::newRow("no scheme") << "example.invalid" << false;
+        QTest::newRow("http") << "http://example.invalid/channel" << false;
+        QTest::newRow("http to this machine") << "http://127.0.0.1:8099/" << true;
+        QTest::newRow("http lookalike") << "http://127.0.0.1.example.invalid/" << false;
+        QTest::newRow("folder") << QDir::toNativeSeparators(QDir::tempPath()) << true;
+        QTest::newRow("network share") << "\\\\server\\share" << false;
+        QTest::newRow("network share address") << "file://server/share/" << false;
+        QTest::newRow("ftp") << "ftp://example.invalid/" << false;
+        QTest::newRow("query") << "https://example.invalid/?x=1" << false;
+    }
+    void onlyHttpsOrThisMachineCanBeASource()
+    {
+        QFETCH(QString, text); QFETCH(bool, ok);
+        Channel c = testChannel();
+        QCOMPARE(overrideRoot(c, sourceFromText(text)), ok);
+        QVERIFY(c.overridden);
+        QCOMPARE(c.root.isEmpty(), !ok);     // refused means no source at all, never the built-in one
     }
 
     void underRootRefusesEncodedClimbs_data()

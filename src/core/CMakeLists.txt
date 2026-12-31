@@ -5,6 +5,7 @@ qt_add_library(icesuite_core STATIC
     version.h version.cpp
     feedclient.h feedclient.cpp
     downloader.h downloader.cpp
+    pe.h pe.cpp
     verifier.h verifier.cpp
 )
 target_include_directories(icesuite_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

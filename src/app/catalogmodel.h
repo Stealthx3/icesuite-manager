@@ -37,4 +37,5 @@ private:
     void setStatus(const QString &s);
     icesuite::FeedClient *m_client;
     QString m_status;
+    bool m_failed = false;
 };

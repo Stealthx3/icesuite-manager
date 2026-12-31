@@ -1,30 +1,42 @@
 // The verifier's refusals (plan, Testing: "a wrong checksum, an unsigned build outside a test entry, and a build
-// signed by another publisher are each refused") and the lock that keeps checked bytes from changing.
+// signed by another publisher are each refused"), and what holding the file does and doesn't guarantee.
 //
-// The signed-file cases need a file with a valid Authenticode signature from a publisher other than ours: CI sets
-// ICESUITE_TEST_SIGNED_FILE to Qt's own signed Qt6Core.dll. Without it they are skipped.
+// Real files are used throughout: this test program (unsigned, 64-bit), Windows' own 32-bit programs, and a file
+// with a valid signature by another publisher, which CI names in ICESUITE_TEST_SIGNED_FILE (Qt's Qt6Core.dll).
 #include "verifier.h"
 
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QtEndian>
+
+#ifdef Q_OS_WIN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  define NEEDS_WINDOWS
+#else
+#  define NEEDS_WINDOWS QSKIP("Windows behaviour")
+#endif
+#define NEEDS_SIGNED_FILE NEEDS_WINDOWS; if (signedFile().isEmpty()) QSKIP("ICESUITE_TEST_SIGNED_FILE not set")
 
 using namespace icesuite;
 
 namespace {
-QString writeFile(const QTemporaryDir &dir, const QString &name, const QByteArray &bytes)
+QString writeFile(const QString &path, const QByteArray &bytes)
 {
-    const QString path = dir.filePath(name);
     QFile f(path);
-    f.open(QIODevice::WriteOnly);
-    f.write(bytes);
+    if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size()) qFatal("can't write %s", qPrintable(path));
     return path;
 }
 QByteArray readFile(const QString &path)
 {
     QFile f(path);
-    f.open(QIODevice::ReadOnly);
+    if (!f.open(QIODevice::ReadOnly)) qFatal("can't read %s", qPrintable(path));
     return f.readAll();
 }
 Installer installerFor(const QByteArray &bytes)
@@ -36,16 +48,37 @@ Installer installerFor(const QByteArray &bytes)
     in.size = bytes.size();
     return in;
 }
-Release unsignedRelease()
+Release release(bool isSigned = false)
 {
     Release r;
     r.version = QStringLiteral("0.1.0");
-    r.isSigned = false;
+    r.isSigned = isSigned;
     return r;
 }
-QString signedFile()
+QString signedFile() { return qEnvironmentVariable("ICESUITE_TEST_SIGNED_FILE"); }
+QByteArray unsignedProgram() { return readFile(QCoreApplication::applicationFilePath()); }
+
+// Writes `bytes` to a fresh folder and verifies them against a feed whose checksum and size match.
+struct Checked {
+    QTemporaryDir dir;
+    std::unique_ptr<VerifiedFile> file;
+    Verdict verdict;
+};
+void check(Checked &c, const QByteArray &bytes, const Channel &channel, Scope scope = Scope::User, bool isSigned = false)
 {
-    return qEnvironmentVariable("ICESUITE_TEST_SIGNED_FILE");
+    QString err;
+    c.file = VerifiedFile::open(writeFile(c.dir.filePath(QStringLiteral("a.exe")), bytes), &err);
+    QVERIFY2(c.file, qPrintable(err));
+    c.verdict = verify(*c.file, installerFor(bytes), release(isSigned), channel, scope);
+}
+
+quint32 get32(const QByteArray &b, qsizetype at) { return qFromLittleEndian<quint32>(b.constData() + at); }
+void put32(QByteArray &b, qsizetype at, quint32 v) { qToLittleEndian(v, b.data() + at); }
+// Where a program's header names its signature (offset, then size).
+qsizetype certEntry(const QByteArray &b)
+{
+    const qsizetype optional = qsizetype(get32(b, 0x3c)) + 24;
+    return optional + (qFromLittleEndian<quint16>(b.constData() + optional) == 0x20b ? 112 : 96) + 32;
 }
 } // namespace
 
@@ -53,137 +86,262 @@ class TstVerifier : public QObject
 {
     Q_OBJECT
 private slots:
-    void unsignedTestBuildPassesOnTheTestChannelOnly()
+    void unsignedProgramPassesForThisUserOnTheTestChannelOnly()
     {
-#ifndef Q_OS_WIN
-        QSKIP("Authenticode is checked on Windows only; elsewhere nothing is accepted");
-#endif
-        QTemporaryDir dir;
-        const QByteArray bytes("MZ not really a program, and not signed");
-        const QString path = writeFile(dir, QStringLiteral("a.exe"), bytes);
-        QString err;
-        auto f = VerifiedFile::open(path, &err);
-        QVERIFY2(f, qPrintable(err));
-        const Verdict ok = verify(*f, installerFor(bytes), unsignedRelease(), testChannel());
-        QVERIFY2(ok.ok, qPrintable(ok.reason));
-        QCOMPARE(ok.signature.state, SignatureState::Unsigned);
+        NEEDS_WINDOWS;
+        const QByteArray bytes = unsignedProgram();
+        Checked ok;
+        check(ok, bytes, testChannel());
+        QVERIFY2(ok.verdict.ok, qPrintable(ok.verdict.reason + ok.verdict.signature.detail));
+        QCOMPARE(ok.verdict.signature.state, SignatureState::Unsigned);
 
         Channel stable = testChannel();
         stable.name = QStringLiteral("stable");
-        const Verdict no = verify(*f, installerFor(bytes), unsignedRelease(), stable);
-        QVERIFY(!no.ok);
-        QVERIFY(no.reason.contains(u"unsigned builds are not accepted"));
+        Checked no;
+        check(no, bytes, stable);
+        QVERIFY(!no.verdict.ok);
+        QVERIFY(no.verdict.reason.contains(u"unsigned builds are not accepted"));
 
-        Release claimsSigned = unsignedRelease();
-        claimsSigned.isSigned = true;
-        const Verdict liar = verify(*f, installerFor(bytes), claimsSigned, testChannel());
-        QVERIFY(!liar.ok);
-        QVERIFY(liar.reason.contains(u"says it is signed"));
+        Checked liar;
+        check(liar, bytes, testChannel(), Scope::User, true);
+        QVERIFY(!liar.verdict.ok);
+        QVERIFY(liar.verdict.reason.contains(u"says it is signed"));
+    }
+
+    void unsignedIsNeverForAllUsers()
+    {
+        NEEDS_WINDOWS;
+        Checked c;
+        check(c, unsignedProgram(), testChannel(), Scope::Machine);
+        QVERIFY(!c.verdict.ok);
+        QVERIFY2(c.verdict.reason.contains(u"unsigned builds can't be installed for all users"), qPrintable(c.verdict.reason));
+    }
+
+    void aDifferentSourceIsNeverForAllUsers()
+    {
+        NEEDS_SIGNED_FILE;
+        const QByteArray bytes = readFile(signedFile());
+        Checked first;
+        check(first, bytes, testChannel());
+        Channel other = testChannel();
+        other.publisher = first.verdict.signature.subject;   // even a file by the trusted publisher
+        Checked fine;
+        check(fine, bytes, other, Scope::Machine, true);
+        QVERIFY2(fine.verdict.ok, qPrintable(fine.verdict.reason));
+        QVERIFY(overrideRoot(other, QUrl(QStringLiteral("https://example.invalid/"))));
+        Checked refused;
+        check(refused, bytes, other, Scope::Machine, true);
+        QVERIFY(!refused.verdict.ok);
+        QVERIFY(refused.verdict.reason.contains(u"different source"));
+        Checked user;
+        check(user, bytes, other, Scope::User, true);
+        QVERIFY2(user.verdict.ok, qPrintable(user.verdict.reason));
+    }
+
+    void unsigned32BitProgramIsRecognized()
+    {
+        NEEDS_WINDOWS;
+        // signed through Windows' catalogs, so the file itself carries no signature
+        const QString path = qEnvironmentVariable("SystemRoot") + QStringLiteral("/SysWOW64/cmd.exe");
+        Checked c;
+        check(c, readFile(path), testChannel());
+        QVERIFY2(c.verdict.signature.state == SignatureState::Unsigned, qPrintable(c.verdict.signature.detail));
+    }
+
+    void whatIsNotAProgramIsNeverUnsigned()
+    {
+        NEEDS_WINDOWS;
+        for (const QByteArray &bytes : {QByteArray("PK\3\4 a zip"), QByteArray("MZ not really a program"), QByteArray("text")}) {
+            Checked c;
+            check(c, bytes, testChannel());
+            QVERIFY(!c.verdict.ok);
+            QCOMPARE(c.verdict.signature.state, SignatureState::Invalid);
+        }
     }
 
     void wrongChecksumOrSizeIsRefused()
     {
         QTemporaryDir dir;
         const QByteArray bytes("the right bytes");
-        const QString path = writeFile(dir, QStringLiteral("a.exe"), QByteArray("the wrong bytes"));   // same length
         QString err;
-        auto f = VerifiedFile::open(path, &err);
+        auto f = VerifiedFile::open(writeFile(dir.filePath(QStringLiteral("a.exe")), "the wrong bytes"), &err);   // same length
         QVERIFY2(f, qPrintable(err));
-        const Verdict v = verify(*f, installerFor(bytes), unsignedRelease(), testChannel());
+        const Verdict v = verify(*f, installerFor(bytes), release(), testChannel(), Scope::User);
         QVERIFY(!v.ok);
         QVERIFY(v.reason.contains(u"checksum"));
-
         Installer wrongSize = installerFor(bytes);
         wrongSize.size += 1;
-        const Verdict s = verify(*f, wrongSize, unsignedRelease(), testChannel());
+        const Verdict s = verify(*f, wrongSize, release(), testChannel(), Scope::User);
         QVERIFY(!s.ok);
         QVERIFY(s.reason.contains(u"size"));
     }
 
-    void checkedFileCantBeChangedWhileHeld()
+    void signedByAnotherPublisherIsRefused()
     {
-#ifndef Q_OS_WIN
-        QSKIP("the share-mode lock is Windows behaviour");
-#endif
+        NEEDS_SIGNED_FILE;
+        const QByteArray bytes = readFile(signedFile());
+        Channel test = testChannel();
+        Checked noPin;
+        check(noPin, bytes, test);
+        QCOMPARE(noPin.verdict.signature.state, SignatureState::Valid);
+        const QString subject = noPin.verdict.signature.subject;
+        QVERIFY(subject.startsWith(u"CN="));
+        QVERIFY(!noPin.verdict.ok);
+        QVERIFY(noPin.verdict.reason.contains(u"no publisher is trusted"));
+
+        test.publisher = QStringLiteral("CN=Someone Else");
+        Checked wrongPin;
+        check(wrongPin, bytes, test);
+        QVERIFY(!wrongPin.verdict.ok);
+        QVERIFY(wrongPin.verdict.reason.contains(u"not by the trusted publisher"));
+
+        test.publisher = subject;
+        Checked rightPin;
+        check(rightPin, bytes, test, Scope::User, true);
+        QVERIFY2(rightPin.verdict.ok, qPrintable(rightPin.verdict.reason));
+    }
+
+    void brokenSignaturesAreRefused_data()
+    {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<QString>("detail");
+        QTest::newRow("a program byte changed") << "program" << "0x80096010";                    // Windows sees it
+        QTest::newRow("the signature zeroed") << "zero" << "malformed";
+        QTest::newRow("another kind of certificate") << "type" << "not an Authenticode";
+        QTest::newRow("data appended after the signature") << "append" << "0x00000000";          // Windows accepts it: only we refuse
+        QTest::newRow("the signature hidden from the header") << "offset" << "malformed";
+    }
+    void brokenSignaturesAreRefused()
+    {
+        NEEDS_SIGNED_FILE;
+        QFETCH(QString, how); QFETCH(QString, detail);
+        QByteArray bytes = readFile(signedFile());
+        const qsizetype entry = certEntry(bytes);
+        const quint32 at = get32(bytes, entry), size = get32(bytes, entry + 4);
+        QCOMPARE(qsizetype(at) + size, bytes.size());
+        if (how == u"program") bytes[bytes.size() / 2] = char(bytes[bytes.size() / 2] ^ 0x5a);
+        if (how == u"zero") bytes.replace(at + 8, size - 8, QByteArray(size - 8, '\0'));
+        if (how == u"type") bytes[at + 6] = 1;
+        if (how == u"offset") put32(bytes, entry, 0);
+        if (how == u"append") {                       // CVE-2013-3900: neither field is covered by the signature
+            put32(bytes, entry + 4, size + 64);
+            put32(bytes, at, size + 64);
+            bytes += QByteArray(64, 'e');
+        }
+        // the pin is the file's real signer, so only the broken signature stands in the way
+        Checked good;
+        check(good, readFile(signedFile()), testChannel());
+        Channel test = testChannel();
+        test.publisher = good.verdict.signature.subject;
+        Checked c;
+        check(c, bytes, test);
+        qInfo("%s", qPrintable(c.verdict.signature.detail));
+        QCOMPARE(c.verdict.signature.state, SignatureState::Invalid);
+        QVERIFY(!c.verdict.ok);
+        QVERIFY(c.verdict.signature.detail.contains(detail));
+    }
+
+    void aDistrustedSignerIsRefused()
+    {
+        NEEDS_SIGNED_FILE;
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_TRUST") != u"1") QSKIP("changes this user's certificate lists; CI only");
+        const QByteArray bytes = readFile(signedFile());
+        Checked before;
+        check(before, bytes, testChannel());
+        QCOMPARE(before.verdict.signature.state, SignatureState::Valid);
+        Channel test = testChannel();
+        test.publisher = before.verdict.signature.subject;
+        // the signer's public certificate goes on this user's "disallowed" list for the length of the test
+        auto disallow = [](const char *verb) {
+            const QString script = QStringLiteral(
+                "$ErrorActionPreference='Stop';$c=(Get-AuthenticodeSignature $env:ICESUITE_TEST_SIGNED_FILE).SignerCertificate;"
+                "$s=New-Object System.Security.Cryptography.X509Certificates.X509Store 'Disallowed','CurrentUser';"
+                "$s.Open('ReadWrite');$s.%1($c);$s.Close()").arg(QLatin1String(verb));
+            return QProcess::execute(QStringLiteral("pwsh"), {QStringLiteral("-NoProfile"), QStringLiteral("-Command"), script});
+        };
+        QCOMPARE(disallow("Add"), 0);
+        Checked c;
+        check(c, bytes, test);
+        const int undone = disallow("Remove");
+        qInfo("%s", qPrintable(c.verdict.signature.detail));
+        QCOMPARE(undone, 0);
+        QCOMPARE(c.verdict.signature.state, SignatureState::Invalid);
+        QVERIFY(!c.verdict.ok);
+        Checked after;
+        check(after, bytes, test);
+        QVERIFY2(after.verdict.ok, qPrintable(after.verdict.reason));
+    }
+
+    // --- what holding the file means ---
+
+    void aHeldFileCantBeNewlyOpenedForWriting()
+    {
+        NEEDS_WINDOWS;
         QTemporaryDir dir;
-        const QString path = writeFile(dir, QStringLiteral("a.exe"), QByteArray("checked bytes"));
+        const QString path = writeFile(dir.filePath(QStringLiteral("a.exe")), "checked bytes");
         QString err;
         auto f = VerifiedFile::open(path, &err);
         QVERIFY2(f, qPrintable(err));
         QFile w(path);
-        QVERIFY(!w.open(QIODevice::WriteOnly | QIODevice::Append));      // no writer
-        QVERIFY(!QFile::remove(path));                                  // no delete
-        QVERIFY(!QFile::rename(path, dir.filePath(QStringLiteral("b.exe"))));   // no swap by rename
+        QVERIFY(!w.open(QIODevice::WriteOnly | QIODevice::Append));
+        QVERIFY(!QFile::remove(path));
+        QVERIFY(!QFile::rename(path, dir.filePath(QStringLiteral("b.exe"))));
         QFile r(path);
-        QVERIFY(r.open(QIODevice::ReadOnly));                           // readers (the installer) still can
+        QVERIFY(r.open(QIODevice::ReadOnly));
         f.reset();
-        QVERIFY(w.open(QIODevice::WriteOnly | QIODevice::Append));      // and once released, it's a normal file
+        QVERIFY(w.open(QIODevice::WriteOnly | QIODevice::Append));
     }
 
-    void signedByAnotherPublisherIsRefused()
+    // The next two show what holding the file does NOT do. They pass while the weakness exists; the installer runner's
+    // private folder is what covers it.
+    void limitAnEarlierWritableMappingStillChangesTheBytes()
     {
-#ifndef Q_OS_WIN
-        QSKIP("Authenticode is checked on Windows only");
-#endif
-        if (signedFile().isEmpty()) QSKIP("ICESUITE_TEST_SIGNED_FILE not set");
+        NEEDS_WINDOWS;
+#ifdef Q_OS_WIN
         QTemporaryDir dir;
-        const QByteArray bytes = readFile(signedFile());
-        QVERIFY(!bytes.isEmpty());
-        const QString path = writeFile(dir, QStringLiteral("signed.dll"), bytes);
+        const QString path = writeFile(dir.filePath(QStringLiteral("a.exe")), QByteArray(8192, 'a'));
+        HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ | GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        QVERIFY(h != INVALID_HANDLE_VALUE);
+        HANDLE m = CreateFileMappingW(h, nullptr, PAGE_READWRITE, 0, 0, nullptr);
+        QVERIFY(m);
+        char *view = static_cast<char *>(MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0));
+        QVERIFY(view);
+        CloseHandle(m);
+        CloseHandle(h);                                   // only the mapping is left
+        QString err;
+        auto f = VerifiedFile::open(path, &err);
+        const QByteArray before = f ? f->sha256() : QByteArray();
+        view[0] = 'b';
+        const QByteArray after = f ? f->sha256() : QByteArray();
+        UnmapViewOfFile(view);
+        QVERIFY2(f, qPrintable(err));
+        QVERIFY(before != after);
+#endif
+    }
+
+    void limitThePathCanLeadToAnotherFile()
+    {
+        NEEDS_WINDOWS;
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("one")) && QDir(dir.path()).mkdir(QStringLiteral("two")));
+        writeFile(dir.filePath(QStringLiteral("one/a.exe")), "checked");
+        writeFile(dir.filePath(QStringLiteral("two/a.exe")), "another");
+        const QString link = QDir::toNativeSeparators(dir.filePath(QStringLiteral("link")));
+        auto pointAt = [&](const char *target) {
+            return QProcess::execute(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"), link,
+                                                             QDir::toNativeSeparators(dir.filePath(QLatin1String(target)))});
+        };
+        QCOMPARE(pointAt("one"), 0);
+        const QString path = dir.filePath(QStringLiteral("link/a.exe"));
         QString err;
         auto f = VerifiedFile::open(path, &err);
         QVERIFY2(f, qPrintable(err));
-        const SignatureInfo sig = f->signature();
-        QCOMPARE(sig.state, SignatureState::Valid);
-        QVERIFY(sig.subject.startsWith(u"CN="));
-        qInfo("signer: %s", qPrintable(sig.subject));
-
-        // even on the test channel, and even though the release is "unsigned": a signer that isn't ours is refused
-        Channel test = testChannel();
-        Verdict v = verify(*f, installerFor(bytes), unsignedRelease(), test);
-        QVERIFY(!v.ok);
-        QVERIFY(v.reason.contains(u"no publisher is trusted"));          // the pin is empty until SignPath
-
-        test.publisher = QStringLiteral("CN=Someone Else");
-        v = verify(*f, installerFor(bytes), unsignedRelease(), test);
-        QVERIFY(!v.ok);
-        QVERIFY(v.reason.contains(u"not by the trusted publisher"));
-
-        test.publisher = sig.subject;                                     // the same file, with its signer pinned
-        Release signedRelease = unsignedRelease();
-        signedRelease.isSigned = true;
-        v = verify(*f, installerFor(bytes), signedRelease, test);
-        QVERIFY2(v.ok, qPrintable(v.reason));
-    }
-
-    void brokenSignatureIsNeverTakenForUnsigned_data()
-    {
-        QTest::addColumn<bool>("breakSignature");
-        QTest::newRow("one byte of the program changed") << false;
-        QTest::newRow("the signature itself wrecked") << true;
-    }
-    void brokenSignatureIsNeverTakenForUnsigned()
-    {
-#ifndef Q_OS_WIN
-        QSKIP("Authenticode is checked on Windows only");
-#endif
-        QFETCH(bool, breakSignature);
-        if (signedFile().isEmpty()) QSKIP("ICESUITE_TEST_SIGNED_FILE not set");
-        QTemporaryDir dir;
-        QByteArray bytes = readFile(signedFile());
-        QVERIFY(bytes.size() > 8192);
-        if (breakSignature) bytes.replace(bytes.size() - 4096, 4096, QByteArray(4096, '\0'));   // signatures sit at the end
-        else bytes[bytes.size() / 2] = char(bytes[bytes.size() / 2] ^ 0x5a);
-        const QString path = writeFile(dir, QStringLiteral("tampered.dll"), bytes);
-        QString err;
-        auto f = VerifiedFile::open(path, &err);
-        QVERIFY2(f, qPrintable(err));
-        // the feed's checksum matches the tampered bytes, and the release says "unsigned": only the signature check
-        // stands between this file and an install on the test channel
-        const Verdict v = verify(*f, installerFor(bytes), unsignedRelease(), testChannel());
-        qInfo("%s", qPrintable(v.signature.detail));
-        QCOMPARE(v.signature.state, SignatureState::Invalid);
-        QVERIFY(!v.ok);
+        QCOMPARE(QProcess::execute(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("rmdir"), link}), 0);
+        QCOMPARE(pointAt("two"), 0);
+        QCOMPARE(f->sha256(), QCryptographicHash::hash("checked", QCryptographicHash::Sha256));   // the held file
+        QCOMPARE(readFile(path), QByteArray("another"));                                          // the same path
+        QProcess::execute(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("rmdir"), link});
     }
 };
 

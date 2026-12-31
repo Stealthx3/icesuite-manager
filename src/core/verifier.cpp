@@ -1,4 +1,5 @@
 #include "verifier.h"
+#include "pe.h"
 
 #include <QCryptographicHash>
 
@@ -27,26 +28,6 @@ bool readAt(HANDLE h, qint64 offset, void *out, DWORD n)
     pos.QuadPart = offset;
     DWORD got = 0;
     return SetFilePointerEx(h, pos, nullptr, FILE_BEGIN) && ReadFile(h, out, n, &got, nullptr) && got == n;
-}
-
-// Whether a program (PE file) carries an embedded signature, read from its own header: the certificate-table entry
-// of the data directories. Independent of WinVerifyTrust, so a signature Windows can't make sense of still counts
-// as "signed" and can't pass for an unsigned build.
-bool hasEmbeddedSignature(HANDLE h)
-{
-    quint16 mz = 0, magic = 0;
-    quint32 pe = 0, sig = 0, dirCount = 0;
-    if (!readAt(h, 0, &mz, 2) || mz != 0x5a4d) return false;                 // "MZ"
-    if (!readAt(h, 0x3c, &pe, 4) || !readAt(h, pe, &sig, 4) || sig != 0x00004550) return false;   // "PE\0\0"
-    const qint64 optional = qint64(pe) + 24;
-    if (!readAt(h, optional, &magic, 2)) return false;
-    qint64 dirs = 0;
-    if (magic == 0x10b) dirs = optional + 96;                                // PE32
-    else if (magic == 0x20b) dirs = optional + 112;                          // PE32+
-    else return false;
-    if (!readAt(h, dirs - 4, &dirCount, 4) || dirCount <= 4) return false;
-    quint32 entry[2] = {0, 0};                                               // file offset, size
-    return readAt(h, dirs + 4 * 8, entry, sizeof(entry)) && (entry[0] != 0 || entry[1] != 0);
 }
 
 } // namespace
@@ -137,22 +118,23 @@ SignatureInfo VerifiedFile::signature() const
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
 
-    // Windows answers TRUST_E_NOSIGNATURE both for "there is none" and for "there is one, but it can't be validated";
-    // GetLastError tells them apart. Only the first is unsigned, and never when the file itself carries a signature.
-    auto meansNone = [](DWORD code) {
-        return code == DWORD(TRUST_E_NOSIGNATURE) || code == DWORD(TRUST_E_SUBJECT_FORM_UNKNOWN)
-            || code == DWORD(TRUST_E_PROVIDER_UNKNOWN);
-    };
-    const bool saysNone = meansNone(DWORD(status)) && (status != TRUST_E_NOSIGNATURE || meansNone(lastError));
-    if (status == ERROR_SUCCESS) {
+    // Two opinions, Windows' and our own reading of the file, and they must agree. "Unsigned" needs a well-formed
+    // program with no signature; "valid" needs a signature with nothing hidden behind it. Everything else is Invalid.
+    QString why;
+    const PeSignature own = inspectPe([h](qint64 at, void *out, qint64 n) { return readAt(h, at, out, DWORD(n)); }, size(), &why);
+    const bool saysNone = status == TRUST_E_NOSIGNATURE && lastError == DWORD(TRUST_E_NOSIGNATURE);
+    if (status == ERROR_SUCCESS && (own == PeSignature::Signed || own == PeSignature::NotPe)) {
         info.state = SignatureState::Valid;
-    } else if (saysNone && !hasEmbeddedSignature(h)) {
+    } else if (saysNone && own == PeSignature::Unsigned) {
         info.state = SignatureState::Unsigned;
         info.subject.clear();
     } else {
         info.state = SignatureState::Invalid;
-        info.detail = QStringLiteral("WinVerifyTrust: 0x%1, last error 0x%2")
-                          .arg(quint32(status), 8, 16, QLatin1Char('0')).arg(quint32(lastError), 8, 16, QLatin1Char('0'));
+        const char *mine = own == PeSignature::NotPe ? "not a program" : own == PeSignature::Unsigned ? "no signature"
+                         : own == PeSignature::Signed ? "a signature" : "malformed";
+        info.detail = QStringLiteral("Windows says 0x%1 (0x%2); the file itself: %3%4")
+                          .arg(quint32(status), 8, 16, QLatin1Char('0')).arg(quint32(lastError), 8, 16, QLatin1Char('0'))
+                          .arg(QLatin1String(mine), why.isEmpty() ? QString() : QStringLiteral(", ") + why);
     }
     return info;
 }
@@ -195,10 +177,14 @@ SignatureInfo VerifiedFile::signature() const
 
 #endif
 
-Verdict verify(const VerifiedFile &file, const Installer &installer, const Release &release, const Channel &channel)
+Verdict verify(const VerifiedFile &file, const Installer &installer, const Release &release, const Channel &channel, Scope scope)
 {
     Verdict v;
-    if (installer.sha256.size() != 32 || installer.size <= 0) { v.reason = QStringLiteral("the feed has no usable checksum or size"); return v; }
+    if (scope == Scope::Machine && !channel.allowsElevated()) {
+        v.reason = QStringLiteral("nothing from a different source can be installed for all users");
+        return v;
+    }
+    if (installer.sha256.size() != 32 || installer.size <= 0 || installer.size > kMaxInstallerBytes) { v.reason = QStringLiteral("the feed has no usable checksum or size"); return v; }
     if (file.size() != installer.size) {
         v.reason = QStringLiteral("the size is %1 bytes, the feed says %2").arg(file.size()).arg(installer.size);
         return v;
@@ -211,6 +197,11 @@ Verdict verify(const VerifiedFile &file, const Installer &installer, const Relea
         if (!unsignedAllowed(channel, release)) {
             v.reason = release.isSigned ? QStringLiteral("the feed says it is signed, but it isn't")
                                         : QStringLiteral("unsigned builds are not accepted on the %1 channel").arg(channel.name);
+            return v;
+        }
+        // until feeds are signed, nothing vouches for an unsigned file but the feed itself
+        if (scope == Scope::Machine) {
+            v.reason = QStringLiteral("unsigned builds can't be installed for all users");
             return v;
         }
         break;

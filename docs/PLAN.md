@@ -16,8 +16,12 @@ This file tracks it as checkboxes. Dates are forecasts; work starts when its dep
       (the IceSuite look follows with IceTheme's receiver)
 
 ## P1 The core
-- [ ] Downloader: resumable or restart, never runs a partial file; size checked
-- [ ] Verifier: SHA-256 against the feed; Authenticode signer against the feed's publisher; unsigned only per the test-channel rule
+- [x] Channel override marked in the window and never allowed to install per machine; feeds checked after redirects;
+      percent-encoded `..` refused
+- [x] Downloader: own host allow-list (GitHub release assets, the channel), every redirect hop checked; resumes or
+      restarts; a partial file never gets its final name; never more bytes than the feed says
+- [x] Verifier: one held handle (read sharing only) for size, SHA-256 and Authenticode; signer must equal the channel's
+      pin; unsigned only per the configured channel's rule; tampered or untrusted signatures refused
 - [ ] Installer runner: `.exe` (Inno Setup first, silent arguments and scope from the feed), `.msi`, `.msix`, `.zip`; timeout
 - [ ] Inventory: reads installed apps and versions from Windows' uninstall entries (HKCU and HKLM) by the feed's identity
 - [ ] Install, update and uninstall flows; refuses to update a running app

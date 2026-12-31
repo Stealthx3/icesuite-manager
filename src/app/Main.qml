@@ -32,6 +32,14 @@ ApplicationWindow {
         anchors.margins: 12
         spacing: 8
 
+        Frame {
+            objectName: "sourceNotice"
+            visible: catalog.sourceNotice.length > 0
+            Layout.fillWidth: true
+            background: Rectangle { color: "#fff4ce"; border.color: "#c19c00"; radius: 4 }
+            Label { width: parent.width; text: catalog.sourceNotice; wrapMode: Text.Wrap; color: "#3b2f00" }
+        }
+
         ListView {
             id: list
             objectName: "appList"

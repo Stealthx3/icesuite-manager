@@ -64,8 +64,8 @@ private slots:
         QVERIFY(in.isInstallable());
         QCOMPARE(in.silentArgs, QStringList({u"/VERYSILENT"_s, u"/SUPPRESSMSGBOXES"_s, u"/NORESTART"_s}));
         QCOMPARE(in.scopes.size(), qsizetype(2));
-        QCOMPARE(installArguments(in, Scope::User), in.silentArgs + QStringList{u"/CURRENTUSER"_s});
-        QCOMPARE(installArguments(in, Scope::Machine), in.silentArgs + QStringList{u"/ALLUSERS"_s});
+        QCOMPARE(installArguments(in, Scope::User).value(), in.silentArgs + QStringList{u"/CURRENTUSER"_s});
+        QCOMPARE(installArguments(in, Scope::Machine).value(), in.silentArgs + QStringList{u"/ALLUSERS"_s});
         QCOMPARE(in.identity.uninstallKey, u"IceSuite.icesuite-hello-qt_is1"_s);
         QVERIFY(p.value.publisher.isEmpty());   // absent until SignPath, as in real feeds
     }
@@ -232,9 +232,17 @@ private slots:
                                                   [&](QJsonObject &i) { i[u"scopes"] = scopes; }));
         QVERIFY(p.ok());
         const Installer &in = p.value.releases[0].installers[0];
-        const QStringList user = installArguments(in, Scope::User), machine = installArguments(in, Scope::Machine);
-        QVERIFY2(user.isEmpty() || user.contains(u"/CURRENTUSER"), qPrintable(user.join(u' ')));
-        QVERIFY2(machine.isEmpty() || machine.contains(u"/ALLUSERS"), qPrintable(machine.join(u' ')));
+        const auto user = installArguments(in, Scope::User), machine = installArguments(in, Scope::Machine);
+        QVERIFY(!user || user->contains(u"/CURRENTUSER"));
+        QVERIFY(!machine || machine->contains(u"/ALLUSERS"));
+        QCOMPARE(user.has_value(), !scopes[u"user"].toArray().isEmpty());
+    }
+
+    void whatCantBeInstalledHasNoArguments()
+    {
+        QVERIFY(!installArguments(Installer(), Scope::User).has_value());
+        const auto p = parseAppFeed(fixture(u"feeds/v1-today.json"_s));
+        QVERIFY(!installArguments(p.value.releases[0].installers[0], Scope::User).has_value());
     }
 
     void anExeNeedsAnUninstallKey()

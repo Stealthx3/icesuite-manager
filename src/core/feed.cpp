@@ -21,7 +21,7 @@ bool Installer::isInstallable() const
 {
     if (scopes.isEmpty() || identity.isEmpty())
         return false;
-    if (type == u"exe" && silentArgs.isEmpty())
+    if (type == u"exe" && (silentArgs.isEmpty() || identity.uninstallKey.isEmpty()))
         return false;
     return true;
 }
@@ -251,6 +251,9 @@ Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &index
     }
     const QJsonValue apps = o.value(u"apps");
     if (!apps.isArray()) { p.errors << QStringLiteral("'apps' is not a list"); return p; }
+    if (apps.toArray().size() > kMaxApps) {
+        p.errors << QStringLiteral("it lists more than %1 apps").arg(kMaxApps); return p;
+    }
     for (const QJsonValue &v : apps.toArray()) {
         IndexEntry e;
         QStringList w;
@@ -315,9 +318,9 @@ QString scopeSwitch(Scope scope)
     return scope == Scope::User ? QStringLiteral("/CURRENTUSER") : QStringLiteral("/ALLUSERS");
 }
 
-QStringList installArguments(const Installer &installer, Scope scope)
+std::optional<QStringList> installArguments(const Installer &installer, Scope scope)
 {
-    if (installer.type != u"exe" || !installer.isInstallable() || !installer.scopes.contains(scope)) return {};
+    if (installer.type != u"exe" || !installer.isInstallable() || !installer.scopes.contains(scope)) return std::nullopt;
     return installer.silentArgs + QStringList{scopeSwitch(scope)};
 }
 

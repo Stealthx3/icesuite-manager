@@ -13,12 +13,15 @@
 #include <QStringList>
 #include <QUrl>
 
+#include <optional>
+
 #include "channel.h"
 
 namespace icesuite {
 
 inline constexpr int kFeedVersion = 1;   // the newest app feed version this manager understands
 inline constexpr qint64 kMaxInstallerBytes = qint64(2) * 1024 * 1024 * 1024;  // GitHub's own limit for a release file
+inline constexpr int kMaxApps = 200;      // each app an index lists is a download of its own
 inline constexpr int kIndexVersion = 1;  // the newest index version this manager understands
 
 enum class Scope { User, Machine };
@@ -105,9 +108,10 @@ Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &index
 bool isAllowedSilentArg(const QString &arg);
 QString scopeSwitch(Scope scope);                          // "/CURRENTUSER" or "/ALLUSERS"
 
-// The arguments to start `installer` with for `scope`; empty when it can't be installed there. The scope switch is
+// The arguments to start `installer` with for `scope`; nothing when it can't be installed there (never an empty list,
+// which would start it without any switch). The scope switch is
 // always the manager's own: an installer that isn't told may choose all users and ask for administrator rights itself.
-QStringList installArguments(const Installer &installer, Scope scope);
+std::optional<QStringList> installArguments(const Installer &installer, Scope scope);
 
 // The release the manager should offer: the newest whose minManagerVersion this manager meets and which has an
 // installer for `arch` (or a neutral one). Returns -1 when none fits.

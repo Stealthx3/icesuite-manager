@@ -48,6 +48,7 @@ InstallRequest requestFor(const QString &file, const QString &version, const QSt
     const QByteArray bytes = readFile(file);
     InstallRequest r;
     r.app = app;
+    r.name = app;                                // the test installers are named after their app id
     r.downloadedFile = file;
     r.installer.arch = QStringLiteral("x64");
     r.installer.type = QStringLiteral("exe");
@@ -103,7 +104,7 @@ public:
     World &world;
     Elevation answer = Elevation::Normal;
     QStringList open;
-    QString fileVersion = QStringLiteral("1.0.0");
+    QString fileName = kApp, fileVersion = QStringLiteral("1.0.0");
     bool startsOurFile = true, needsElevation = false, wontStart = false, recordFails = false;
     std::optional<Point> crashAt;
     QStringList lastArguments;
@@ -111,7 +112,7 @@ public:
     Elevation elevation() const override { return answer; }
     Inventory installed(const QString &) const override { return world.entries; }
     QStringList openPrograms(const QString &) const override { return open; }
-    QString productVersion(const QString &) const override { return fileVersion; }
+    Product product(const QString &) const override { return {fileName, fileVersion}; }
     Started startPaused(const QString &, const QStringList &arguments, const QString &) override
     {
         lastArguments = arguments;
@@ -296,6 +297,9 @@ private slots:
         row("download gone", Refusal::FolderFailed, [](TestSystem &, InstallRequest &r) { r.downloadedFile += QStringLiteral(".missing"); });
         row("download longer than the feed says", Refusal::FolderFailed, [](TestSystem &, InstallRequest &r) { r.installer.size -= 1; });
         row("wrong checksum", Refusal::CheckFailed, [](TestSystem &, InstallRequest &r) { r.installer.sha256[0] = char(r.installer.sha256[0] ^ 1); });
+        row("another app's installer", Refusal::WrongApp, [](TestSystem &s, InstallRequest &) { s.fileName = QStringLiteral("IceFin Player"); });
+        row("the name in other letters", Refusal::WrongApp, [](TestSystem &s, InstallRequest &) { s.fileName = kApp.toUpper(); });
+        row("no name in the file or the feed", Refusal::WrongApp, [](TestSystem &s, InstallRequest &r) { s.fileName.clear(); r.name.clear(); });
         row("another version in the file", Refusal::WrongVersion, [](TestSystem &s, InstallRequest &) { s.fileVersion = QStringLiteral("0.9.0"); });
         row("no version in the file", Refusal::WrongVersion, [](TestSystem &s, InstallRequest &) { s.fileVersion.clear(); });
     }
@@ -575,6 +579,7 @@ private slots:
         QCOMPARE(result(install("good-1.0.0.exe", QStringLiteral("1.0.0"))), int(Result::Installed));
         QCOMPARE(result(install("good-1.0.0.exe", QStringLiteral("1.0.0"))), int(Result::Installed));       // a repair
         QCOMPARE(int(refusal(install("good-1.0.0.exe", QStringLiteral("9.0.0"))).value()), int(Refusal::WrongVersion));
+        QCOMPARE(int(refusal(install("admin-1.0.0.exe", QStringLiteral("1.0.0"))).value()), int(Refusal::WrongApp));
         QCOMPARE(result(install("good-1.1.0.exe", QStringLiteral("1.1.0"))), int(Result::Installed));       // an update
         QCOMPARE(int(refusal(install("good-1.0.0.exe", QStringLiteral("1.0.0"))).value()), int(Refusal::Older));
         const Inventory inv = findInstalled(kApp);

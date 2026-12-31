@@ -302,6 +302,19 @@ private slots:
         QCOMPARE(index.value.apps.size(), qsizetype(1));
     }
 
+    void thePublishersSchemaAllowsWhatWeAllow()
+    {
+        const QJsonObject schema = obj(fixture(u"icesuite-release/windows-feed-v1.schema.json"_s));
+        const QJsonObject installer = schema[u"$defs"][u"installer"][u"properties"].toObject();
+        const QJsonArray silent = installer[u"silentArgs"][u"items"][u"enum"].toArray();
+        QCOMPARE(silent.size(), qsizetype(5));
+        for (const QJsonValue &v : silent) QVERIFY2(isAllowedSilentArg(v.toString()), qPrintable(v.toString()));
+        const QJsonObject scopes = installer[u"scopes"][u"properties"].toObject();
+        QCOMPARE(scopes.keys(), QStringList({u"machine"_s, u"user"_s}));
+        QCOMPARE(scopes[u"user"][u"items"][u"enum"].toArray(), QJsonArray{scopeSwitch(Scope::User)});
+        QCOMPARE(scopes[u"machine"][u"items"][u"enum"].toArray(), QJsonArray{scopeSwitch(Scope::Machine)});
+    }
+
     void sharedArgumentListsReadTheSameHere_data()
     {
         QTest::addColumn<QString>("field");

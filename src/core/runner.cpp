@@ -173,8 +173,10 @@ std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequ
     const Verdict verdict = verify(*p.m_file, r.installer, r.release, r.channel, r.scope);
     if (!verdict.ok) return Refused{Refusal::CheckFailed, verdict.reason};
     if (!system.isDirectlyIn(*p.m_file, p.m_folder.setup, &p.m_program)) return Refused{Refusal::FolderFailed, QStringLiteral("the copy isn't where it should be")};
-    const QString version = system.productVersion(p.m_program);
-    if (version != r.release.version) return Refused{Refusal::WrongVersion, version};
+    // The file itself must say which app and version it is, exactly. The publisher promises both; a tampered feed doesn't.
+    const System::Product product = system.product(p.m_program);
+    if (product.name.isEmpty() || product.name != r.name) return Refused{Refusal::WrongApp, product.name};
+    if (product.version != r.release.version) return Refused{Refusal::WrongVersion, product.version};
     return p;
 }
 

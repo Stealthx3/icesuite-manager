@@ -27,6 +27,7 @@ enum class Refusal {
     Older,               // older than what is installed, or that can't be told
     FolderFailed,        // the private folder, or the copy into it
     CheckFailed,         // detail: why the file was refused
+    WrongApp,            // the file is another app's installer; detail: which
     WrongVersion,        // the file isn't the version the feed says
     Changed,             // something changed between prepare() and run(): start again
     NeedsElevation,      // Windows wants administrator rights before it even starts
@@ -39,6 +40,7 @@ struct Refused {
 
 struct InstallRequest {
     QString app;
+    QString name;                      // the feed's name for it: the file must carry the same one
     QString downloadedFile;
     Installer installer;
     Release release;

@@ -65,7 +65,8 @@ public:
     virtual std::optional<RunFolder> makeRunFolder(QString *error);
     virtual bool copyIn(const QString &from, const QString &to, qint64 size, QString *error);   // refuses links
     virtual bool isDirectlyIn(const VerifiedFile &file, const QString &folder, QString *realPath) const;
-    virtual QString productVersion(const QString &program) const;             // as text, trimmed; empty when there is none
+    struct Product { QString name, version; };                                // as text, trimmed; empty when there is none
+    virtual Product product(const QString &program) const;
 
     struct Started {
         std::unique_ptr<InstallerProcess> process;

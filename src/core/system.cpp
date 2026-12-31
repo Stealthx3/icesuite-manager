@@ -291,21 +291,25 @@ bool System::isDirectlyIn(const VerifiedFile &file, const QString &folder, QStri
     return true;
 }
 
-QString System::productVersion(const QString &program) const
+System::Product System::product(const QString &program) const
 {
     DWORD ignored = 0;
     const DWORD size = GetFileVersionInfoSizeW(wide(program), &ignored);
     if (size == 0) return {};
     std::vector<BYTE> data(size);
     struct Language { WORD language, codepage; } *lang = nullptr;
-    wchar_t *text = nullptr;
     UINT n = 0;
     if (!GetFileVersionInfoW(wide(program), 0, size, data.data())
         || !VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void **>(&lang), &n) || n < sizeof(Language)) return {};
-    const QString key = QStringLiteral("\\StringFileInfo\\%1%2\\ProductVersion")
-                            .arg(lang->language, 4, 16, QLatin1Char('0')).arg(lang->codepage, 4, 16, QLatin1Char('0'));
-    if (!VerQueryValueW(data.data(), wide(key), reinterpret_cast<void **>(&text), &n) || n == 0) return {};
-    return QString::fromWCharArray(text, int(wcsnlen(text, n))).trimmed();
+    const auto text = [&](const char *field) -> QString {
+        const QString key = QStringLiteral("\\StringFileInfo\\%1%2\\%3")
+                                .arg(lang->language, 4, 16, QLatin1Char('0')).arg(lang->codepage, 4, 16, QLatin1Char('0')).arg(QLatin1String(field));
+        wchar_t *value = nullptr;
+        UINT length = 0;
+        if (!VerQueryValueW(data.data(), wide(key), reinterpret_cast<void **>(&value), &length) || length == 0) return {};
+        return QString::fromWCharArray(value, int(wcsnlen(value, length))).trimmed();   // Inno Setup pads with spaces
+    };
+    return {text("ProductName"), text("ProductVersion")};
 }
 
 System::Started System::startPaused(const QString &program, const QStringList &arguments, const QString &temp)

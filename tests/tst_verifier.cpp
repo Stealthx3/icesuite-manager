@@ -156,25 +156,34 @@ private slots:
         QVERIFY2(v.ok, qPrintable(v.reason));
     }
 
-    void tamperedSignedFileIsRefused()
+    void brokenSignatureIsNeverTakenForUnsigned_data()
+    {
+        QTest::addColumn<bool>("breakSignature");
+        QTest::newRow("one byte of the program changed") << false;
+        QTest::newRow("the signature itself wrecked") << true;
+    }
+    void brokenSignatureIsNeverTakenForUnsigned()
     {
 #ifndef Q_OS_WIN
         QSKIP("Authenticode is checked on Windows only");
 #endif
+        QFETCH(bool, breakSignature);
         if (signedFile().isEmpty()) QSKIP("ICESUITE_TEST_SIGNED_FILE not set");
         QTemporaryDir dir;
         QByteArray bytes = readFile(signedFile());
-        bytes[bytes.size() / 2] = char(bytes[bytes.size() / 2] ^ 0x5a);   // one byte inside the signed image
+        QVERIFY(bytes.size() > 8192);
+        if (breakSignature) bytes.replace(bytes.size() - 4096, 4096, QByteArray(4096, '\0'));   // signatures sit at the end
+        else bytes[bytes.size() / 2] = char(bytes[bytes.size() / 2] ^ 0x5a);
         const QString path = writeFile(dir, QStringLiteral("tampered.dll"), bytes);
         QString err;
         auto f = VerifiedFile::open(path, &err);
         QVERIFY2(f, qPrintable(err));
-        Channel test = testChannel();
-        test.publisher = QStringLiteral("CN=Anyone");
-        // the feed's checksum matches the tampered bytes (an attacker controls both), so only the signature can catch it
-        const Verdict v = verify(*f, installerFor(bytes), unsignedRelease(), test);
-        QVERIFY(!v.ok);
+        // the feed's checksum matches the tampered bytes, and the release says "unsigned": only the signature check
+        // stands between this file and an install on the test channel
+        const Verdict v = verify(*f, installerFor(bytes), unsignedRelease(), testChannel());
+        qInfo("%s", qPrintable(v.signature.detail));
         QCOMPARE(v.signature.state, SignatureState::Invalid);
+        QVERIFY(!v.ok);
     }
 };
 

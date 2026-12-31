@@ -39,42 +39,16 @@ foreach ($n in "good", "adminover", "wantsadmin") {
 "DONE"
 '@ | Set-Content $w\task.ps1
 
-Add-Type -TypeDefinition @"
-using System; using System.Runtime.InteropServices; using System.Text;
-public static class Limited {
-  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct SI { public int cb; public string r, desktop, title; public int x, y, xs, ys, xc, yc, fill, flags; public short show, cb2; public IntPtr r2, i, o, e; }
-  [StructLayout(LayoutKind.Sequential)] struct PI { public IntPtr p, t; public int pid, tid; }
-  [StructLayout(LayoutKind.Sequential)] struct SA { public IntPtr sid; public int attr; }
-  [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t);
-  [DllImport("advapi32.dll", SetLastError=true)] static extern bool CreateRestrictedToken(IntPtr t, uint f, uint a, IntPtr b, uint c, IntPtr d, uint e, IntPtr g, out IntPtr n);
-  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool ConvertStringSidToSid(string s, out IntPtr sid);
-  [DllImport("advapi32.dll", SetLastError=true)] static extern bool SetTokenInformation(IntPtr t, int c, ref SA v, int n);
-  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool CreateProcessAsUser(IntPtr t, string app, StringBuilder cmd, IntPtr a, IntPtr b, bool inherit, uint flags, IntPtr env, string dir, ref SI si, out PI pi);
-  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-  [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
-  static void Check(bool ok, string what) { if (!ok) throw new Exception(what + " error " + Marshal.GetLastWin32Error()); }
-  [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out uint c);
-  public static string Run(string cmd, string desktop, uint ms) {
-    IntPtr t, n, sid; Check(OpenProcessToken(GetCurrentProcess(), 0xF01FF, out t), "open");
-    Check(CreateRestrictedToken(t, 4 /* LUA_TOKEN */, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out n), "restrict");
-    Check(ConvertStringSidToSid("S-1-16-8192", out sid), "sid");
-    var a = new SA { sid = sid, attr = 0x20 }; Check(SetTokenInformation(n, 25, ref a, Marshal.SizeOf(a)), "integrity");
-    var si = new SI(); si.cb = Marshal.SizeOf(si); si.desktop = desktop; PI pi;
-    Check(CreateProcessAsUser(n, null, new StringBuilder(cmd), IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, "C:\\", ref si, out pi), "start");
-    uint w = WaitForSingleObject(pi.p, ms), c; GetExitCodeProcess(pi.p, out c); return "wait " + w + ", exit 0x" + c.ToString("X");
-  }
-}
-"@
 icacls $w /grant "*S-1-5-32-545:(OI)(CI)M" /T | Out-Null
-"RESULT ##### filtered token, medium integrity"
-'& C:\probe\task.ps1 *> C:\probe\out.txt' | Set-Content C:\probe\outer.ps1
-$cmd = '"' + (Get-Command pwsh).Source + '" -NoProfile -ExecutionPolicy Bypass -File C:\probe\outer.ps1'
-foreach ($d in $null, "winsta0\default", "") {
+"& C:\probe\task.ps1 *> C:\probe\out.txt" | Set-Content C:\probe\outer.ps1
+foreach ($level in "0x20000", "0x10000") {
   Remove-Item $w\out.txt -ErrorAction SilentlyContinue
-  "RESULT ## desktop '$d'"
-  try { "RESULT cmd: $([Limited]::Run('cmd.exe /c whoami /groups > C:\probe\cmd.txt 2>&1', $d, 20000))"; Get-Content $w\cmd.txt -ErrorAction SilentlyContinue | Select-String "544|Label" | ForEach-Object { "RESULT   $_" } } catch { "RESULT $_" }
-  try { "RESULT pwsh: $([Limited]::Run($cmd, $d, 200000))" } catch { "RESULT $_" }
-  if (Test-Path $w\out.txt) { Get-Content $w\out.txt | ForEach-Object { "RESULT   $_" }; break }
+  "RESULT ##### runas /trustlevel:$level"
+  $c = '"' + (Get-Command pwsh).Source + '" -NoProfile -ExecutionPolicy Bypass -File C:\probe\outer.ps1'
+  $r = & runas.exe "/trustlevel:$level" $c 2>&1; "RESULT runas: $r ($LASTEXITCODE)"
+  foreach ($n in 1..90) { Start-Sleep 2; if ((Get-Content $w\out.txt -ErrorAction SilentlyContinue) -contains "DONE") { break } }
+  Get-Content $w\out.txt -ErrorAction SilentlyContinue | ForEach-Object { "RESULT   $_" }
+  foreach ($e in "HKCU:\Software", "HKLM:\Software\WOW6432Node") { Remove-Item "$e\Microsoft\Windows\CurrentVersion\Uninstall\IceSuite.probe-*" -Recurse -ErrorAction SilentlyContinue }
 }
 $k = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"; $v = Get-ItemProperty $k
 "RESULT UAC: EnableLUA $($v.EnableLUA), admin prompt $($v.ConsentPromptBehaviorAdmin), user prompt $($v.ConsentPromptBehaviorUser), secure desktop $($v.PromptOnSecureDesktop)"

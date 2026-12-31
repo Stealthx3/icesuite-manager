@@ -9,10 +9,11 @@
 #include <QByteArray>
 #include <QDateTime>
 #include <QList>
-#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+
+#include <optional>
 
 #include "channel.h"
 
@@ -20,6 +21,7 @@ namespace icesuite {
 
 inline constexpr int kFeedVersion = 1;   // the newest app feed version this manager understands
 inline constexpr qint64 kMaxInstallerBytes = qint64(2) * 1024 * 1024 * 1024;  // GitHub's own limit for a release file
+inline constexpr int kMaxApps = 200;      // each app an index lists is a download of its own
 inline constexpr int kIndexVersion = 1;  // the newest index version this manager understands
 
 enum class Scope { User, Machine };
@@ -42,7 +44,7 @@ struct Installer {
     qint64 size = 0;
     // Proposed fields (docs/FEED-PROPOSAL.md); absent in feeds written before they were agreed.
     QStringList silentArgs;            // field 1: silent arguments (.exe only; the manager knows the others)
-    QMap<Scope, QStringList> scopes;   // field 2: supported scopes, each with the extra arguments it needs
+    QList<Scope> scopes;               // field 2: the scopes it supports; the manager adds the switch itself
     Identity identity;                 // field 3
     // An installer can be run by the manager only when it says how (field 1 for .exe), where (field 2) and how
     // Windows will list it (field 3). Others are listed but not installable.
@@ -104,7 +106,12 @@ Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &index
 // The only arguments a feed may pass to an installer: exact switches, none that takes a value, so a feed can't name a
 // folder, a log file or a settings file (/DIR=, /LOG=, /LOADINF= …). Only .exe installers take any.
 bool isAllowedSilentArg(const QString &arg);
-bool isAllowedScopeArg(Scope scope, const QString &arg);   // "/CURRENTUSER" for user, "/ALLUSERS" for machine
+QString scopeSwitch(Scope scope);                          // "/CURRENTUSER" or "/ALLUSERS"
+
+// The arguments to start `installer` with for `scope`; nothing when it can't be installed there (never an empty list,
+// which would start it without any switch). The scope switch is
+// always the manager's own: an installer that isn't told may choose all users and ask for administrator rights itself.
+std::optional<QStringList> installArguments(const Installer &installer, Scope scope);
 
 // The release the manager should offer: the newest whose minManagerVersion this manager meets and which has an
 // installer for `arch` (or a neutral one). Returns -1 when none fits.

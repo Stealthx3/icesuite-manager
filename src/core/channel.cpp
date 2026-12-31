@@ -1,6 +1,7 @@
 #include "channel.h"
 
 #include <QDir>
+#include <QRegularExpression>
 
 namespace icesuite {
 
@@ -17,6 +18,8 @@ Channel testChannel()
 
 QUrl sourceFromText(const QString &text)
 {
+    // "\\\\server\\share" and "\\\\?\\…" look like folders; Windows would sign in to the server just by opening one
+    if (text.startsWith(u"\\\\") || text.startsWith(u"//")) return {};
     if (QDir::isAbsolutePath(text)) return QUrl::fromLocalFile(QDir::fromNativeSeparators(text));
     return QUrl(text, QUrl::StrictMode);
 }
@@ -24,9 +27,20 @@ QUrl sourceFromText(const QString &text)
 bool isAcceptableRoot(const QUrl &root)
 {
     if (!root.isValid() || !root.userInfo().isEmpty() || root.hasQuery() || root.hasFragment()) return false;
+    const QString path = root.path(QUrl::FullyDecoded);   // as it will be opened: nothing may hide behind an escape
+    if (path.contains(u'\\')) return false;               // Windows reads "/\\server" as a network share
     const QString host = root.host().toLower();
     if (root.scheme() == u"https") return !host.isEmpty();
-    if (root.scheme() == u"file") return host.isEmpty() && !root.path().startsWith(u"//");   // a host is a network share
+    if (root.scheme() == u"file") {
+        if (!host.isEmpty()) return false;                // a host is a network share
+#ifdef Q_OS_WIN
+        // a drive letter, and nothing before it: "/??/UNC/server" and "/.//server" reach a server without a host
+        static const QRegularExpression drive(QStringLiteral("\\A/[A-Za-z]:(/|\\z)"));
+        return drive.match(path).hasMatch();
+#else
+        return !path.startsWith(u"//") && !QDir::cleanPath(path).startsWith(u"//");
+#endif
+    }
     return root.scheme() == u"http" && (host == u"127.0.0.1" || host == u"::1" || host == u"localhost");
 }
 

@@ -119,11 +119,12 @@ SignatureInfo VerifiedFile::signature() const
     WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
 
     // Two opinions, Windows' and our own reading of the file, and they must agree. "Unsigned" needs a well-formed
-    // program with no signature; "valid" needs a signature with nothing hidden behind it. Everything else is Invalid.
+    // program with no signature; "valid" needs one with a signature and nothing hidden behind it. Everything else is
+    // Invalid, and so is every file that isn't a program, whoever signed it.
     QString why;
     const PeSignature own = inspectPe([h](qint64 at, void *out, qint64 n) { return readAt(h, at, out, DWORD(n)); }, size(), &why);
     const bool saysNone = status == TRUST_E_NOSIGNATURE && lastError == DWORD(TRUST_E_NOSIGNATURE);
-    if (status == ERROR_SUCCESS && (own == PeSignature::Signed || own == PeSignature::NotPe)) {
+    if (status == ERROR_SUCCESS && own == PeSignature::Signed) {
         info.state = SignatureState::Valid;
     } else if (saysNone && own == PeSignature::Unsigned) {
         info.state = SignatureState::Unsigned;
@@ -180,6 +181,10 @@ SignatureInfo VerifiedFile::signature() const
 Verdict verify(const VerifiedFile &file, const Installer &installer, const Release &release, const Channel &channel, Scope scope)
 {
     Verdict v;
+    if (installer.type != u"exe") {
+        v.reason = QStringLiteral("only .exe installers can be checked so far");
+        return v;
+    }
     if (scope == Scope::Machine && !channel.allowsElevated()) {
         v.reason = QStringLiteral("nothing from a different source can be installed for all users");
         return v;

@@ -63,7 +63,9 @@ private slots:
         const Installer &in = p.value.releases[0].installers[0];
         QVERIFY(in.isInstallable());
         QCOMPARE(in.silentArgs, QStringList({u"/VERYSILENT"_s, u"/SUPPRESSMSGBOXES"_s, u"/NORESTART"_s}));
-        QCOMPARE(in.scopes.value(Scope::Machine), QStringList{u"/ALLUSERS"_s});
+        QCOMPARE(in.scopes.size(), qsizetype(2));
+        QCOMPARE(installArguments(in, Scope::User).value(), in.silentArgs + QStringList{u"/CURRENTUSER"_s});
+        QCOMPARE(installArguments(in, Scope::Machine).value(), in.silentArgs + QStringList{u"/ALLUSERS"_s});
         QCOMPARE(in.identity.uninstallKey, u"IceSuite.icesuite-hello-qt_is1"_s);
         QVERIFY(p.value.publisher.isEmpty());   // absent until SignPath, as in real feeds
     }
@@ -216,6 +218,90 @@ private slots:
         QCOMPARE(p.value.releases[0].installers[0].isInstallable(), ok);
     }
 
+    // An Inno Setup installer that isn't told the scope may default to all users and ask for admin rights itself.
+    void theScopeSwitchIsNeverLeftOut_data()
+    {
+        QTest::addColumn<QJsonObject>("scopes");
+        QTest::newRow("as published") << QJsonObject{{u"user"_s, QJsonArray{u"/CURRENTUSER"_s}}, {u"machine"_s, QJsonArray{u"/ALLUSERS"_s}}};
+        QTest::newRow("left empty") << QJsonObject{{u"user"_s, QJsonArray()}, {u"machine"_s, QJsonArray()}};
+    }
+    void theScopeSwitchIsNeverLeftOut()
+    {
+        QFETCH(QJsonObject, scopes);
+        const auto p = parseAppFeed(withInstaller(obj(fixture(u"channel/windows/icesuite-hello-qt.json"_s)),
+                                                  [&](QJsonObject &i) { i[u"scopes"] = scopes; }));
+        QVERIFY(p.ok());
+        const Installer &in = p.value.releases[0].installers[0];
+        const auto user = installArguments(in, Scope::User), machine = installArguments(in, Scope::Machine);
+        QVERIFY(!user || user->contains(u"/CURRENTUSER"));
+        QVERIFY(!machine || machine->contains(u"/ALLUSERS"));
+        QCOMPARE(user.has_value(), !scopes[u"user"].toArray().isEmpty());
+    }
+
+    void whatCantBeInstalledHasNoArguments()
+    {
+        QVERIFY(!installArguments(Installer(), Scope::User).has_value());
+        const auto p = parseAppFeed(fixture(u"feeds/v1-today.json"_s));
+        QVERIFY(!installArguments(p.value.releases[0].installers[0], Scope::User).has_value());
+    }
+
+    void anExeNeedsAnUninstallKey()
+    {
+        // a product code names an .msi; for an .exe it would leave us unable to find what was installed
+        const auto p = parseAppFeed(withInstaller(obj(fixture(u"channel/windows/icesuite-hello-qt.json"_s)), [](QJsonObject &i) {
+            i[u"identity"] = QJsonObject{{u"productCode"_s, u"{3F2504E0-4F89-41D3-9A0C-0305E82C3301}"_s}};
+        }));
+        QVERIFY(p.ok());
+        QVERIFY(!p.value.releases[0].installers[0].isInstallable());
+    }
+
+    void anIndexCantListEndlessApps()
+    {
+        const QUrl root(u"https://example.invalid/channel/"_s), at = root.resolved(QUrl(u"windows/index.json"_s));
+        QJsonObject o = obj(fixture(u"channel/windows/index.json"_s));
+        auto listing = [&](int n) {
+            QJsonArray apps;
+            for (int i = 0; i < n; ++i) apps << QJsonObject{{u"app"_s, u"app-%1"_s.arg(i)}, {u"name"_s, u"App"_s}, {u"feed"_s, u"app-%1.json"_s.arg(i)}};
+            o[u"apps"] = apps;
+            return parseChannelIndex(bytes(o), at, root);
+        };
+        QVERIFY(listing(200).ok());
+        QVERIFY(!listing(201).ok());                                  // each listed app is a download of its own
+    }
+
+    void sharedExamplesReadTheSameHere()
+    {
+        const auto feed = parseAppFeed(fixture(u"icesuite-release/windows-feed-v1.example.json"_s));
+        QVERIFY2(feed.ok(), qPrintable(feed.errors.join(u"; ")));
+        QVERIFY2(feed.warnings.isEmpty(), qPrintable(feed.warnings.join(u"; ")));
+        QCOMPARE(feed.value.releases.size(), qsizetype(2));
+        QVERIFY(feed.value.releases[0].installers[0].isInstallable());
+        QVERIFY(!feed.value.releases[1].installers[0].isInstallable());        // listed only
+        const QUrl root(u"https://example.invalid/channel/"_s);
+        const auto index = parseChannelIndex(fixture(u"icesuite-release/windows-index-v1.example.json"_s),
+                                             root.resolved(QUrl(u"windows/index.json"_s)), root);
+        QVERIFY2(index.ok(), qPrintable(index.errors.join(u"; ")));
+        QCOMPARE(index.value.apps.size(), qsizetype(1));
+    }
+
+    void sharedArgumentListsReadTheSameHere_data()
+    {
+        QTest::addColumn<QString>("field");
+        QTest::addColumn<QJsonValue>("value");
+        QTest::addColumn<bool>("ok");
+        const QJsonObject all = obj(fixture(u"icesuite-release/windows-args.example.json"_s));
+        for (const QString &field : {u"silentArgs"_s, u"scopes"_s}) {
+            const QJsonArray valid = all[field][u"valid"].toArray();
+            const QJsonObject invalid = all[field][u"invalid"].toObject();
+            QVERIFY(!valid.isEmpty() && !invalid.isEmpty());
+            for (int i = 0; i < valid.size(); ++i)
+                QTest::addRow("%s, valid %d", qPrintable(field), i) << field << valid[i] << true;
+            for (auto it = invalid.begin(); it != invalid.end(); ++it)
+                QTest::addRow("%s, %s", qPrintable(field), qPrintable(it.key())) << field << QJsonValue(it.value()) << false;
+        }
+    }
+    void sharedArgumentListsReadTheSameHere() { onlyListedArgumentsReachAnInstaller(); }
+
     void onlyHttpsOrThisMachineCanBeASource_data()
     {
         QTest::addColumn<QString>("text");
@@ -228,11 +314,25 @@ private slots:
         QTest::newRow("folder") << QDir::toNativeSeparators(QDir::tempPath()) << true;
         QTest::newRow("network share") << "\\\\server\\share" << false;
         QTest::newRow("network share address") << "file://server/share/" << false;
+        QTest::newRow("network share, encoded backslash") << "file:///%5Cserver/share/" << false;
+        QTest::newRow("network share, two encoded backslashes") << "file:///%5C%5Cserver/share/" << false;
+        QTest::newRow("network share, encoded slash") << "file:///%2Fserver/share/" << false;
+        QTest::newRow("network share, encoded device name") << "file:///%3F%3F/UNC/server/share/" << false;
+        QTest::newRow("network share behind a dot") << "file:///.//server/share/" << false;
+        QTest::newRow("network share, device name with backslashes") << "\\??\\UNC\\server\\share" << false;
+        QTest::newRow("network share, device name with slashes") << "/??/UNC/server/share" << false;
+        QTest::newRow("no drive letter") << "file:///folder/" << false;
+        QTest::newRow("drive address") << "file:///C:/folder/" << true;
+        QTest::newRow("device path") << "\\\\?\\C:\\x" << false;
+        QTest::newRow("backslash in an address") << "https://example.invalid/a%5Cb/" << false;
         QTest::newRow("ftp") << "ftp://example.invalid/" << false;
         QTest::newRow("query") << "https://example.invalid/?x=1" << false;
     }
     void onlyHttpsOrThisMachineCanBeASource()
     {
+#ifndef Q_OS_WIN
+        QSKIP("the rows describe Windows paths");
+#endif
         QFETCH(QString, text); QFETCH(bool, ok);
         Channel c = testChannel();
         QCOMPARE(overrideRoot(c, sourceFromText(text)), ok);

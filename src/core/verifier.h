@@ -24,7 +24,7 @@ namespace icesuite {
 enum class SignatureState {
     Unsigned,      // a well-formed program with no signature, by Windows' answer and our own reading of the file
     Valid,         // a signature that chains to a trusted root and is intact, with no data appended after it
-    Invalid,       // anything else: tampered, untrusted, malformed, or not a program and not signed (.zip, unsigned .msi)
+    Invalid,       // anything else: tampered, untrusted, malformed, or not a program at all
     Unsupported,   // this platform can't check Authenticode (non-Windows builds): never accepted
 };
 
@@ -61,7 +61,7 @@ struct Verdict {
     SignatureInfo signature;
 };
 
-// The rules, for an install in `scope`: size and SHA-256 must match the feed; any signature must be valid and by the channel's pinned
+// The rules, for an install in `scope`: the feed must call it an .exe, the only kind we can check ourselves. Size and SHA-256 must match the feed; any signature must be valid and by the channel's pinned
 // publisher; an unsigned file passes only when the configured channel allows unsigned builds and the release says
 // it is unsigned. A file signed by anyone else, or with a broken signature, is refused even on the test channel.
 // For all users (Scope::Machine) it also refuses everything from an overridden source, and every unsigned file on

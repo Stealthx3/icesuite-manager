@@ -4,6 +4,8 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 
+#include <memory>
+
 namespace icesuite {
 
 namespace {
@@ -37,10 +39,10 @@ void FeedClient::refresh()
         return;
     }
     const QUrl url = m_channel.root.resolved(QUrl(QStringLiteral("windows/index.json")));
-    get(url, [this](QNetworkReply *r) { onIndex(r); });
+    get(url, [this](QNetworkReply *r, const QByteArray &body) { onIndex(r, body); });
 }
 
-void FeedClient::get(const QUrl &url, std::function<void(QNetworkReply *)> done)
+void FeedClient::get(const QUrl &url, Done done)
 {
     ++m_pending;
     QNetworkRequest req(url);
@@ -49,28 +51,39 @@ void FeedClient::get(const QUrl &url, std::function<void(QNetworkReply *)> done)
     req.setTransferTimeout(30000);
     req.setHeader(QNetworkRequest::UserAgentHeader,
                   QStringLiteral("IceSuiteManager/%1").arg(QLatin1String(ICESUITE_MANAGER_VERSION)));
+    req.setRawHeader("Accept-Encoding", "identity");   // so that what we count is what we parse
     QNetworkReply *reply = m_nam->get(req);
+    auto body = std::make_shared<QByteArray>();
     const quint64 gen = m_generation;
     connect(reply, &QNetworkReply::redirected, reply, [this, reply](const QUrl &to) {
         if (isUnderRoot(to, m_channel.root)) emit reply->redirectAllowed();
         else reply->abort();
     });
-    connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 got, qint64) {
-        if (got > kMaxDocumentBytes) reply->abort();
+    auto take = [reply, body] { *body += reply->read(kMaxDocumentBytes + 1 - body->size()); };
+    connect(reply, &QNetworkReply::readyRead, reply, [reply, body, take] {
+        take();
+        if (body->size() > kMaxDocumentBytes) reply->abort();
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, gen, done] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, gen, done, body, take] {
         reply->deleteLater();
+        if (reply->isOpen()) take();
         if (gen != m_generation) return;  // a newer refresh started meanwhile
+        const bool isIndex = reply->request().url().path().endsWith(u"/windows/index.json");
         // the address that answered, after any redirect, must still be on the channel's site
         if (reply->error() == QNetworkReply::NoError && !isUnderRoot(reply->url(), m_channel.root)) {
             m_problems << tr("%1 was redirected off the channel's site, to %2")
                               .arg(reply->request().url().toDisplayString(), reply->url().toDisplayString());
-            if (reply->request().url().path().endsWith(u"/windows/index.json"))
+            if (isIndex)
                 emit failed(tr("The channel's app list was redirected off its site"));
             doneOne();
             return;
         }
-        done(reply);
+        if (body->size() > kMaxDocumentBytes) {
+            const QString what = tr("%1 is larger than any app list or feed should be").arg(reply->request().url().toDisplayString());
+            if (isIndex) emit failed(what); else m_problems << what;
+        } else {
+            done(reply, *body);
+        }
         doneOne();
     });
 }
@@ -80,13 +93,13 @@ void FeedClient::doneOne()
     if (--m_pending == 0) emit finished();
 }
 
-void FeedClient::onIndex(QNetworkReply *reply)
+void FeedClient::onIndex(QNetworkReply *reply, const QByteArray &body)
 {
     if (reply->error() != QNetworkReply::NoError) {
         emit failed(tr("Couldn't load the channel's app list: %1").arg(reply->errorString()));
         return;
     }
-    const auto parsed = parseChannelIndex(reply->readAll(), reply->url(), m_channel.root);
+    const auto parsed = parseChannelIndex(body, reply->url(), m_channel.root);
     m_problems << parsed.warnings;
     if (!parsed.ok()) {
         emit failed(tr("The channel's app list can't be used: %1").arg(parsed.errors.join(u"; ")));
@@ -99,16 +112,16 @@ void FeedClient::onIndex(QNetworkReply *reply)
     m_index = parsed.value;
     emit indexLoaded();
     for (const IndexEntry &e : m_index.apps)
-        get(e.feed, [this, e](QNetworkReply *r) { onFeed(e, r); });
+        get(e.feed, [this, e](QNetworkReply *r, const QByteArray &body) { onFeed(e, r, body); });
 }
 
-void FeedClient::onFeed(const IndexEntry &entry, QNetworkReply *reply)
+void FeedClient::onFeed(const IndexEntry &entry, QNetworkReply *reply, const QByteArray &body)
 {
     if (reply->error() != QNetworkReply::NoError) {
         m_problems << tr("%1: couldn't load its feed: %2").arg(entry.app, reply->errorString());
         return;
     }
-    const auto parsed = parseAppFeed(reply->readAll());
+    const auto parsed = parseAppFeed(body);
     for (const QString &w : parsed.warnings) m_problems << QStringLiteral("%1: %2").arg(entry.app, w);
     if (!parsed.ok()) {
         m_problems << tr("%1: its feed can't be used: %2").arg(entry.app, parsed.errors.join(u"; "));

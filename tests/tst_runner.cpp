@@ -140,6 +140,7 @@ public:
     using System::System;
     std::optional<Point> crashAt;
     Elevation elevation() const override { return Elevation::Normal; }
+    int patienceMs() const override { return 60 * 1000; }
     void removeRecord(const QString &app) override { if (!m_crashed) System::removeRecord(app); }
     void removeRunFolder(const QString &name) override { if (!m_crashed) System::removeRunFolder(name); }
     void reached(Point p) override { if (crashAt == p) { m_crashed = true; throw Crash(); } }
@@ -147,6 +148,17 @@ public:
 private:
     bool m_crashed = false;
 };
+
+// A real installer that doesn't end: say what is running, and stop instead of hanging.
+void stuck()
+{
+    QProcess list;
+    list.start(QStringLiteral("pwsh"), {QStringLiteral("-NoProfile"), QStringLiteral("-Command"),
+        QStringLiteral("Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'installer|unins|_iu|setup|\\.tmp|WerFault|tst_' } | "
+                       "ForEach-Object { \"$($_.ProcessId) parent $($_.ParentProcessId) threads $($_.ThreadCount) window '$((Get-Process -Id $_.ProcessId).MainWindowTitle)' $($_.CommandLine)\" }")});
+    list.waitForFinished(60000);
+    qFatal("the installer didn't end; running:\n%s", list.readAllStandardOutput().constData());
+}
 
 std::optional<Refusal> refusal(const std::variant<PreparedInstall, Refused> &r)
 {
@@ -530,7 +542,7 @@ private slots:
             r.personAskedForOlder = older;
             auto p = prepare(s, r);
             if (auto *no = std::get_if<Refused>(&p)) return *no;
-            return run(s, std::move(std::get<PreparedInstall>(p)));
+            return run(s, std::move(std::get<PreparedInstall>(p)), stuck);
         };
         const auto result = [](const std::variant<Outcome, Refused> &r) {
             if (const auto *no = std::get_if<Refused>(&r)) { qWarning("refused %d: %s", int(no->why), qPrintable(no->detail)); return -1; }
@@ -570,7 +582,7 @@ private slots:
         }
         QVERIFY(crashed);
         LiveSystem next(data());
-        const auto outcomes = recover(next);
+        const auto outcomes = recover(next, [](const QString &) { stuck(); });
         QCOMPARE(outcomes.size(), size_t(1));
         QCOMPARE(int(outcomes[0].result), int(Result::Installed));
         QVERIFY(next.runFolders().isEmpty() && next.records().isEmpty());
@@ -586,7 +598,7 @@ private slots:
         LiveSystem s(data());
         auto p = prepare(s, requestFor(installer("admin-1.0.0.exe"), QStringLiteral("1.0.0"), app));
         QVERIFY(!refusal(p));
-        const auto r = run(s, std::move(std::get<PreparedInstall>(p)));
+        const auto r = run(s, std::move(std::get<PreparedInstall>(p)), stuck);
         QVERIFY(std::holds_alternative<Outcome>(r));
         QCOMPARE(int(std::get<Outcome>(r).result), int(Result::InstalledForAllUsers));
         QCOMPARE(int(refusal(prepare(s, requestFor(installer("admin-1.0.0.exe"), QStringLiteral("1.0.0"), app))).value()), int(Refusal::InstalledForAll));

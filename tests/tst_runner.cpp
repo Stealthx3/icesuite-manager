@@ -17,6 +17,7 @@
 #include <QTimeZone>
 
 #include <algorithm>
+#include <atomic>
 #include <thread>
 
 #ifndef NOMINMAX
@@ -117,7 +118,7 @@ public:
     bool secondUnknown = false;
     QString fileName = kApp, fileVersion = QStringLiteral("1.0.0");
     bool startsOurFile = true, needsElevation = false, wontStart = false, recordFails = false;
-    std::optional<Point> crashAt;
+    std::optional<Point> crashAt, stopAt;
     QStringList lastArguments;
 
     Elevation elevation() const override { return answer; }
@@ -165,10 +166,47 @@ public:
         System::removeRecord(app);
     }
     void removeRunFolder(const QString &name) override { if (!m_crashed) System::removeRunFolder(name); }
-    void reached(Point p) override { if (crashAt == p) { m_crashed = true; throw Crash(); } }
+    void reached(Point p) override
+    {
+        if (stopAt == p) stopWaiting();
+        if (crashAt == p) { m_crashed = true; throw Crash(); }
+    }
 
 private:
     bool m_crashed = false;
+};
+
+// A program that runs from elsewhere and that Windows doesn't let us open, as one of another account.
+class ClosedProgram
+{
+public:
+    explicit ClosedProgram(const QString &program)
+    {
+        if (!QFile::copy(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/ping.exe"), program)) return;
+        m_process.start(program, {QStringLiteral("-n"), QStringLiteral("60"), QStringLiteral("127.0.0.1")});
+        if (!m_process.waitForStarted()) return;
+        const DWORD id = DWORD(m_process.processId());
+        HANDLE h = OpenProcess(WRITE_DAC, FALSE, id);
+        PSECURITY_DESCRIPTOR nobody = nullptr;
+        if (!h || !ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(D;;GA;;;WD)", SDDL_REVISION_1, &nobody, nullptr)
+            || !SetKernelObjectSecurity(h, DACL_SECURITY_INFORMATION, nobody)) return;
+        LocalFree(nobody);
+        CloseHandle(h);
+        // GitHub's runner holds the debug privilege, which opens everything; an ordinary program doesn't have it
+        HANDLE token = nullptr;
+        TOKEN_PRIVILEGES off{};
+        off.PrivilegeCount = 1;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token)
+            || !LookupPrivilegeValueW(nullptr, L"SeDebugPrivilege", &off.Privileges[0].Luid)
+            || !AdjustTokenPrivileges(token, FALSE, &off, 0, nullptr, nullptr)) return;
+        CloseHandle(token);
+        ok = !OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+    }
+    ~ClosedProgram() { m_process.kill(); m_process.waitForFinished(); }
+    bool ok = false;
+
+private:
+    QProcess m_process;
 };
 
 // Real in everything but the elevation answer.
@@ -593,6 +631,7 @@ private slots:
         QVERIFY(all.outcomes.empty());
         QCOMPARE(all.unresolved, QStringList{kApp});
         QCOMPARE(s.recordedApps().size(), qsizetype(1));
+        QCOMPARE(s.runFolders().size(), qsizetype(1));                    // nor is its folder ours to delete
     }
 
     void aRecordCantPutTextInTheWindow()
@@ -669,13 +708,58 @@ private slots:
 
     void aKilledFirstProgramsCodeIsNeverUsed()
     {
-        World w;                                                          // the second ends almost at once
-        w.installs = [](World &x) { x.exitCode = 1; x.secondProgram = 1; };
+        World w;                                                          // the second ends soon after
+        w.installs = [](World &x) { x.exitCode = 1; x.secondProgram = 2; };
         w.secondEnds = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
         TestSystem s(data(), w);
         auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
         const auto r = run(s, std::move(std::get<PreparedInstall>(p)));
         QCOMPARE(int(std::get<Outcome>(r).result), int(Result::SeemsInstalled));
+    }
+
+    void oneSightingDoesntCostTheExitCode()
+    {
+        World w;                                                          // still listed for a moment after its end
+        w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); x.secondProgram = 1; };
+        TestSystem s(data(), w);
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        const auto r = run(s, std::move(std::get<PreparedInstall>(p)));
+        QCOMPARE(int(std::get<Outcome>(r).result), int(Result::Installed));
+    }
+
+    void closingTheWindowStartsNothing_data()
+    {
+        QTest::addColumn<int>("point");
+        QTest::newRow("while preparing") << -1;
+        QTest::newRow("started, still paused") << int(System::Point::Started);
+        QTest::newRow("just before it runs") << int(System::Point::Recorded);
+    }
+    void closingTheWindowStartsNothing()
+    {
+        QFETCH(int, point);
+        World w;
+        bool ran = false;
+        w.installs = [&](World &) { ran = true; };
+        TestSystem s(data(), w);
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        QVERIFY(!refusal(p));
+        if (point < 0) s.stopWaiting();
+        else s.stopAt = System::Point(point);
+        const auto r = run(s, std::move(std::get<PreparedInstall>(p)));
+        QVERIFY(refusal(r));
+        QVERIFY(!ran && !w.processAlive);
+        QVERIFY(s.recordedApps().isEmpty() && s.runFolders().isEmpty());
+    }
+
+    void aRepairCanStartAsSoonAsTheResultIsTold()
+    {
+        World w;
+        crashDuringInstall(w);
+        w.processAlive = false;
+        TestSystem s(data(), w);
+        std::optional<Refusal> no = Refusal::NotStarted;
+        (void)recover(s, [&](const Outcome &) { no = refusal(prepare(s, requestFor(m_download, QStringLiteral("1.0.0")))); });
+        QVERIFY(!no);
     }
 
     void theRecordGoesBeforeTheLock()
@@ -786,38 +870,55 @@ private slots:
         if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_SYSTEM") != u"1") QSKIP("CI only");
         System real(data());
         QString error;
+        auto f = real.makeRunFolder(&error), other = real.makeRunFolder(&error);
+        QVERIFY2(f && other, qPrintable(error));
+        const QString mine = QStringLiteral("installer-") + f->name.mid(4, 8);
+        for (const QString &ending : {QStringLiteral(".exe"), QStringLiteral(".tmp")}) {
+            const ClosedProgram p(m_dir.filePath(mine + ending));
+            QVERIFY(p.ok);
+            QVERIFY(!real.openPrograms(real.runFolderPath(f->name)).known);
+            QVERIFY(real.openPrograms(real.runFolderPath(other->name)).none());   // it holds up no other install
+        }
+        QVERIFY(real.openPrograms(real.runFolderPath(f->name)).none());
+    }
+
+    void someoneElsesInstallerHoldsUpNothing()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_SYSTEM") != u"1") QSKIP("CI only");
+        System real(data());
+        QString error;
         auto f = real.makeRunFolder(&error);
         QVERIFY2(f, qPrintable(error));
-        const QString folder = real.runFolderPath(f->name), program = m_dir.filePath(QStringLiteral("installer.exe"));
-        QVERIFY(QFile::copy(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/ping.exe"), program));
-        QProcess p;
-        p.start(program, {QStringLiteral("-n"), QStringLiteral("60"), QStringLiteral("127.0.0.1")});
-        QVERIFY(p.waitForStarted());
-        QVERIFY(real.openPrograms(folder).none());                        // one we can open, and it runs from elsewhere
-        const DWORD id = DWORD(p.processId());
-        HANDLE h = OpenProcess(WRITE_DAC, FALSE, id);
-        QVERIFY(h);
-        PSECURITY_DESCRIPTOR nobody = nullptr;
-        QVERIFY(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(D;;GA;;;WD)", SDDL_REVISION_1, &nobody, nullptr));
-        QVERIFY(SetKernelObjectSecurity(h, DACL_SECURITY_INFORMATION, nobody));
-        LocalFree(nobody);
-        CloseHandle(h);
-        {
-            // GitHub's runner holds the debug privilege, which opens everything; an ordinary program doesn't have it
-            HANDLE token = nullptr;
-            QVERIFY(OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token));
-            TOKEN_PRIVILEGES off{};
-            off.PrivilegeCount = 1;
-            QVERIFY(LookupPrivilegeValueW(nullptr, L"SeDebugPrivilege", &off.Privileges[0].Luid));
-            QVERIFY(AdjustTokenPrivileges(token, FALSE, &off, 0, nullptr, nullptr));
-            CloseHandle(token);
-        }
-        QVERIFY(!OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id));
-        const OpenPrograms seen = real.openPrograms(folder);
-        p.kill();
-        p.waitForFinished();
-        QVERIFY(!seen.known);
+        const ClosedProgram p(m_dir.filePath(QStringLiteral("installer.exe")));
+        QVERIFY(p.ok);
+        QVERIFY(real.openPrograms(real.runFolderPath(f->name)).none());
+    }
+
+    // The app is open in another account: we see a program of that name and nothing more, so the person is asked.
+    void anAppOpenInAnotherAccountMeansCantTell()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_SYSTEM") != u"1") QSKIP("CI only");
+        System real(data());
+        const QString folder = data() + QStringLiteral("-app");
+        QVERIFY(QDir().mkpath(folder + QStringLiteral("/bin")));
+        const ClosedProgram p(m_dir.filePath(QStringLiteral("someones-app.exe")));
+        QVERIFY(p.ok);
         QVERIFY(real.openPrograms(folder).none());
+        writeFile(folder + QStringLiteral("/bin/Someones-App.exe"), "x");
+        QVERIFY(!real.openPrograms(folder).known);
+    }
+
+    void aRecordThatIsBeingReadGoesAllTheSame()
+    {
+        System real(data());
+        QVERIFY(real.saveRecord(kApp, "{}"));
+        const QString path = data() + QStringLiteral("/records/") + kApp + QStringLiteral(".json");
+        const HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        QVERIFY(h != INVALID_HANDLE_VALUE);
+        std::thread reader([h] { Sleep(200); CloseHandle(h); });
+        real.removeRecord(kApp);
+        reader.join();
+        QVERIFY(real.recordedApps().isEmpty());
     }
 
     void messagesHoldNoPath()
@@ -958,6 +1059,52 @@ private slots:
         QCOMPARE(outcomes[0].exitCode.value(), quint32(0));              // it waited for the installer, not only for the entry
         QVERIFY(next.runFolders().isEmpty() && next.recordedApps().isEmpty());
         uninstall(kApp);
+    }
+
+    // One app's interrupted install is waited for on a second thread, again and again, while another app is installed.
+    void recoveringBesideAnInstall()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_INSTALLERS").isEmpty()) QSKIP("ICESUITE_TEST_INSTALLERS not set");
+        const QString slow = QStringLiteral("icesuite-live-slow");
+        {
+            LiveSystem s(data());
+            s.crashAt = System::Point::LetGo;
+            auto p = prepare(s, requestFor(installer("slow-1.0.0.exe"), QStringLiteral("1.0.0"), slow));
+            QVERIFY(!refusal(p));
+            try { (void)run(s, std::move(std::get<PreparedInstall>(p))); } catch (const Crash &) {}
+        }
+        LiveSystem s(data());
+        std::atomic<bool> enough{false};
+        std::vector<Outcome> outcomes;
+        qsizetype unresolved = 0;
+        int rounds = 0;
+        std::thread second([&] {
+            do {
+                const Recovery r = recover(s);
+                outcomes.insert(outcomes.end(), r.outcomes.begin(), r.outcomes.end());
+                unresolved += qsizetype(r.unresolved.size());
+                ++rounds;
+            } while (!enough);
+        });
+        QList<int> results;
+        for (int i = 0; i < 4; ++i) {                                     // the first beside the waiting, the last beside many short rounds
+            auto p = prepare(s, requestFor(installer("good-1.0.0.exe"), QStringLiteral("1.0.0")));
+            if (refusal(p)) { results << -1; continue; }
+            const auto r = run(s, std::move(std::get<PreparedInstall>(p)), stuck);
+            results << (refusal(r) ? -2 : int(std::get<Outcome>(r).result));
+            if (i == 0) QTest::qWait(8000);
+        }
+        enough = true;
+        second.join();
+        qInfo("%d rounds", rounds);
+        QCOMPARE(results, QList<int>(4, int(Result::Installed)));
+        QCOMPARE(outcomes.size(), size_t(1));                             // the interrupted one, once
+        QCOMPARE(outcomes[0].app, slow);
+        QCOMPARE(int(outcomes[0].result), int(Result::Installed));
+        QCOMPARE(unresolved, qsizetype(0));
+        QVERIFY(s.recordedApps().isEmpty() && s.runFolders().isEmpty());
+        uninstall(kApp);
+        uninstall(slow);
     }
 
     // Someone ends the installer in Task Manager; its second program goes on and finishes.

@@ -48,6 +48,7 @@ struct InstallRequest {
     Channel channel;
     Scope scope = Scope::User;
     bool personAskedForOlder = false;
+    bool personSaysClosed = false;     // asked after Refusal::CantTellIfOpen; doesn't help against an app that is seen open
 };
 
 class PreparedInstall

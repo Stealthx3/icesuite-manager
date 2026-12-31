@@ -22,6 +22,7 @@
 #  define NOMINMAX
 #endif
 #include <windows.h>
+#include <sddl.h>
 
 using namespace icesuite;
 
@@ -590,6 +591,50 @@ private slots:
         QVERIFY(outcomes[0].version.isEmpty());
     }
 
+    void thePersonCanSayItIsClosed()
+    {
+        World w;
+        w.entries.entries = {entry(Scope::User, QStringLiteral("0.9.0"), 1)};
+        w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
+        TestSystem s(data(), w);
+        s.open.known = false;
+        InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+        QCOMPARE(int(refusal(prepare(s, r)).value()), int(Refusal::CantTellIfOpen));
+        r.personSaysClosed = true;
+        auto p = prepare(s, r);
+        QVERIFY(!refusal(p));
+        const auto done = run(s, std::move(std::get<PreparedInstall>(p)));
+        QVERIFY(!refusal(done));                                          // nor does run() ask again
+        s.open.names << QStringLiteral("app.exe");                        // but an app that is seen open is open
+        QCOMPARE(int(refusal(prepare(s, r)).value()), int(Refusal::AppIsOpen));
+    }
+
+    void oneThatDoesntEndHoldsUpNoOther()
+    {
+        const QString other = QStringLiteral("icesuite-other");           // after kApp in every list
+        World w;
+        crashDuringInstall(w);
+        TestSystem s(data(), w);
+        // the other app's installer is long gone
+        QVERIFY(s.saveRecord(other, s.readRecord(kApp).bytes.replace("4242", "1").replace(s.runFolders().value(0).toLatin1(), "run-" + QByteArray(32, 'b'))));
+        w.timeouts = 20;
+        const auto outcomes = recover(s);
+        QCOMPARE(outcomes.size(), size_t(2));
+        QCOMPARE(outcomes[0].app, other);
+        QCOMPARE(outcomes[1].app, kApp);
+    }
+
+    void aKilledFirstProgramsCodeIsNeverUsed()
+    {
+        World w;                                                          // the second ends almost at once
+        w.installs = [](World &x) { x.exitCode = 1; x.secondProgram = 1; };
+        w.secondEnds = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
+        TestSystem s(data(), w);
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        const auto r = run(s, std::move(std::get<PreparedInstall>(p)));
+        QCOMPARE(int(std::get<Outcome>(r).result), int(Result::SeemsInstalled));
+    }
+
     void theRecordGoesBeforeTheLock()
     {
         World w;
@@ -690,6 +735,36 @@ private slots:
         second.kill();
         QVERIFY(second.waitForFinished());
         QTRY_VERIFY((real.removeRunFolder(f->name), real.runFolders().isEmpty()));
+    }
+
+    // As an installer looks that runs with another account's administrator rights: there, but not to be opened.
+    void anInstallerWeCantOpenMeansCantTell()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_SYSTEM") != u"1") QSKIP("CI only");
+        System real(data());
+        QString error;
+        auto f = real.makeRunFolder(&error);
+        QVERIFY2(f, qPrintable(error));
+        const QString folder = real.runFolderPath(f->name), program = m_dir.filePath(QStringLiteral("installer.exe"));
+        QVERIFY(QFile::copy(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/ping.exe"), program));
+        QProcess p;
+        p.start(program, {QStringLiteral("-n"), QStringLiteral("60"), QStringLiteral("127.0.0.1")});
+        QVERIFY(p.waitForStarted());
+        QVERIFY(real.openPrograms(folder).none());                        // one we can open, and it runs from elsewhere
+        const DWORD id = DWORD(p.processId());
+        HANDLE h = OpenProcess(WRITE_DAC, FALSE, id);
+        QVERIFY(h);
+        PSECURITY_DESCRIPTOR nobody = nullptr;
+        QVERIFY(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(D;;GA;;;WD)", SDDL_REVISION_1, &nobody, nullptr));
+        QVERIFY(SetKernelObjectSecurity(h, DACL_SECURITY_INFORMATION, nobody));
+        LocalFree(nobody);
+        CloseHandle(h);
+        QVERIFY(!OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id));
+        const OpenPrograms seen = real.openPrograms(folder);
+        p.kill();
+        p.waitForFinished();
+        QVERIFY(!seen.known);
+        QVERIFY(real.openPrograms(folder).none());
     }
 
     void messagesHoldNoPath()

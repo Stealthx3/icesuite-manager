@@ -15,6 +15,8 @@
 #include <QTest>
 #include <QTimeZone>
 
+#include <algorithm>
+
 using namespace icesuite;
 
 namespace {
@@ -183,6 +185,7 @@ class TstRunner : public QObject
     Q_OBJECT
     QTemporaryDir m_dir;
     QString m_download;                        // an unsigned program: this one
+    int m_uninstalls = 0;
 
     // one folder per test and row, the same each time it is asked for within one
     QString data()
@@ -193,14 +196,20 @@ class TstRunner : public QObject
     static QString installer(const char *name) { return QDir(qEnvironmentVariable("ICESUITE_TEST_INSTALLERS")).filePath(QString::fromLatin1(name)); }
     void uninstall(const QString &app)
     {
-        const QString log = QDir::toNativeSeparators(m_dir.filePath(QStringLiteral("uninstall.txt")));
-        for (const InstalledApp &a : findInstalled(app).entries) {
+        const QString log = QDir::toNativeSeparators(m_dir.filePath(QStringLiteral("uninstall-%1.txt").arg(++m_uninstalls)));
+        const QList<InstalledApp> before = findInstalled(app).entries;
+        for (const InstalledApp &a : before) {
             // its path comes from the entry: it is unins001.exe when an earlier uninstall was still tidying up
             const int code = QProcess::execute(QString(a.uninstallCommand).remove(u'"'),
                                                {QStringLiteral("/VERYSILENT"), QStringLiteral("/SUPPRESSMSGBOXES"), QStringLiteral("/NORESTART"), QStringLiteral("/LOG=") + log});
             if (code != 0) qWarning("the uninstaller answered %d; its log:\n%s", code, QFile::exists(log) ? readFile(log).constData() : "(none)");
         }
-        if (!QTest::qWaitFor([&] { return findInstalled(app).entries.isEmpty(); }, 10000))
+        // Inno's uninstaller goes on in a copy of itself after the first program has ended: wait for the folder too
+        const auto gone = [&] {
+            return findInstalled(app).entries.isEmpty()
+                && std::none_of(before.begin(), before.end(), [](const InstalledApp &a) { return QDir(a.location).exists(); });
+        };
+        if (!QTest::qWaitFor(gone, 20000))
         {
             const InstalledApp a = findInstalled(app).entries.value(0);
             const qint64 ms = qint64(a.changed / 10000) - 11644473600000;

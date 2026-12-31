@@ -121,8 +121,9 @@ and the installer's process number with its start time (numbers are reused; the 
 Runs the app's own uninstaller with the same steps 1, 2, 3, 7, 8 and 9, and only when the app is listed for this user and the
 uninstaller lies in the app's own folder. Its path always comes from Windows' entry: it is usually `unins000.exe`, but
 `unins001.exe` when an earlier uninstall was still tidying up (seen in a test). **The uninstaller isn't verified:** it is a
-file the user's own programs can change, and nothing vouches for it. That is why it never runs as administrator. Inno's uninstaller finishes its last work in a copy of itself, so "gone" is checked
-again for a few seconds. For an app installed for all users, the manager opens Windows' own list instead.
+file the user's own programs can change, and nothing vouches for it. That is why it never runs as administrator. Inno's uninstaller finishes its work in a copy of
+itself after the first program has ended. So "gone" means that the entry **and** the app's folder are gone, checked for some
+seconds, and no new install of the app starts before that (a reinstall in between was seen to collide with it). For an app installed for all users, the manager opens Windows' own list instead.
 
 ## For all users: what waits
 

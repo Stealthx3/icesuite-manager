@@ -581,6 +581,20 @@ private slots:
         QCOMPARE(recover(s).outcomes.size(), size_t(1));
     }
 
+    void aNewerManagersRecordStays()
+    {
+        World w;
+        crashDuringInstall(w);
+        w.processAlive = false;
+        TestSystem s(data(), w);
+        const QByteArray ours = s.readRecord(kApp).bytes;
+        QVERIFY(s.saveRecord(kApp, QByteArray(ours).replace("\"format\": 1", "\"format\": 2")));
+        const auto all = recover(s);
+        QVERIFY(all.outcomes.empty());
+        QCOMPARE(all.unresolved, QStringList{kApp});
+        QCOMPARE(s.recordedApps().size(), qsizetype(1));
+    }
+
     void aRecordCantPutTextInTheWindow()
     {
         World w;

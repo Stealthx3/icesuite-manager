@@ -79,11 +79,15 @@ struct Record {
     quint32 processId = 0;
     quint64 processStart = 0;
 
+    static constexpr int kFormat = 1;
+    // Written by a newer manager: not ours to judge, and not damaged either.
+    static bool isNewer(const QByteArray &bytes) { return QJsonDocument::fromJson(bytes).object().value(u"format").toInt() > kFormat; }
+
     QByteArray toBytes() const
     {
         QJsonArray entries;
         for (const InstalledApp &a : before.entries) entries << toJson(a);
-        return QJsonDocument(QJsonObject{{QStringLiteral("format"), 1}, {QStringLiteral("version"), version},
+        return QJsonDocument(QJsonObject{{QStringLiteral("format"), kFormat}, {QStringLiteral("version"), version},
                                          {QStringLiteral("scope"), scopeName(Scope::User)}, {QStringLiteral("folder"), folder},
                                          {QStringLiteral("before"), entries}, {QStringLiteral("processId"), qint64(processId)},
                                          {QStringLiteral("processStart"), QString::number(processStart)}}).toJson();
@@ -94,7 +98,7 @@ struct Record {
         Record r;
         r.version = o.value(u"version").toString();
         r.folder = o.value(u"folder").toString();
-        if (o.value(u"format").toInt() != 1 || !isValidVersion(r.version) || !isRunFolderName(r.folder) || !o.value(u"before").isArray()) return std::nullopt;
+        if (o.value(u"format").toInt() != kFormat || !isValidVersion(r.version) || !isRunFolderName(r.folder) || !o.value(u"before").isArray()) return std::nullopt;
         for (const QJsonValue &v : o.value(u"before").toArray()) r.before.entries << fromJson(v.toObject());
         r.processId = quint32(o.value(u"processId").toInteger());
         r.processStart = o.value(u"processStart").toString().toULongLong();
@@ -318,7 +322,7 @@ Recovery recover(System &system, const std::function<void(const Outcome &)> &set
         const auto record = stored.state == StoredRecord::Read ? Record::fromBytes(stored.bytes) : std::nullopt;
         if (record) owned << record->folder;
         if (!lock || stored.state == StoredRecord::Missing) continue;    // another manager is at it, or was
-        if (stored.state == StoredRecord::Unreadable) { all.unresolved << app; continue; }
+        if (stored.state == StoredRecord::Unreadable || Record::isNewer(stored.bytes)) { all.unresolved << app; continue; }
         if (!record) { damaged.emplace_back(app, std::move(lock)); continue; }
         Pending p{app, *record, std::move(lock), nullptr, nullptr};
         const QString folder = system.runFolderPath(record->folder);

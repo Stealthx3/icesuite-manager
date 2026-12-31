@@ -110,7 +110,7 @@ std::variant<Outcome, Refused> run(System &system, PreparedInstall &&install, co
 
 struct Recovery {
     std::vector<Outcome> outcomes;
-    // Apps whose record can't be sorted out now: it can't be opened or read, or Windows can't say whether the installer still
+    // Apps whose record can't be sorted out now: it can't be opened, a newer manager wrote it, or Windows can't say whether the installer still
     // runs. Until that changes they can't be installed; restarting the PC settles most of it. Say so, by name.
     QStringList unresolved;
 };

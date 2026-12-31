@@ -1,5 +1,6 @@
 # The core: feed client, downloader, verifier, installer runner, inventory (P1 adds the last four).
 qt_add_library(icesuite_core STATIC
+    channel.h channel.cpp
     feed.h feed.cpp
     version.h version.cpp
     feedclient.h feedclient.cpp

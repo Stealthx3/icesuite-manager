@@ -64,7 +64,7 @@ private slots:
         QCOMPARE(in.silentArgs, QStringList({u"/VERYSILENT"_s, u"/SUPPRESSMSGBOXES"_s, u"/NORESTART"_s}));
         QCOMPARE(in.scopes.value(Scope::Machine), QStringList{u"/ALLUSERS"_s});
         QCOMPARE(in.identity.uninstallKey, u"IceSuite.icesuite-hello-qt_is1"_s);
-        QCOMPARE(p.value.publisher, u"CN=Example Publisher"_s);
+        QVERIFY(p.value.publisher.isEmpty());   // absent until SignPath, as in real feeds
     }
 
     void unknownFieldsAreIgnored()
@@ -150,37 +150,108 @@ private slots:
         QCOMPARE(selectRelease(p.value, u"0.1.0"_s, u"arm64"_s), qsizetype(-1));        // no arm64 or neutral installer
     }
 
-    void unsignedOnlyOnTheTestChannel()
+    void unsignedOnlyOnTheConfiguredTestChannel()
     {
         auto p = parseAppFeed(fixture(u"feeds/v1-today.json"_s));
-        QVERIFY(unsignedAllowed(p.value, p.value.releases[0]));
-        p.value.channel = u"stable"_s;
-        QVERIFY(!unsignedAllowed(p.value, p.value.releases[0]));
-        p.value.channel = u"test"_s;
+        Channel test = testChannel();
+        QVERIFY(unsignedAllowed(test, p.value.releases[0]));
+        // the feed's own claim doesn't matter: a stable channel never accepts unsigned, whatever the feed says
+        Channel stable = test;
+        stable.name = u"stable"_s;
+        QVERIFY(!unsignedAllowed(stable, p.value.releases[0]));
         p.value.releases[0].isSigned = true;   // a release that claims to be signed must be verified, not waved through
-        QVERIFY(!unsignedAllowed(p.value, p.value.releases[0]));
+        QVERIFY(!unsignedAllowed(test, p.value.releases[0]));
+    }
+
+    void feedMustMatchTheConfiguredChannel()
+    {
+        auto p = parseAppFeed(fixture(u"feeds/v1-today.json"_s));
+        Channel test = testChannel();
+        QVERIFY(checkAgainstChannel(p.value, test).isEmpty());
+        Channel stable = test;
+        stable.name = u"stable"_s;
+        QVERIFY(!checkAgainstChannel(p.value, stable).isEmpty());     // a "test" feed on the stable channel
+        p.value.publisher = u"CN=Someone Else"_s;
+        QVERIFY(!checkAgainstChannel(p.value, test).isEmpty());       // a publisher the manager doesn't pin
+        test.publisher = u"CN=Someone Else"_s;
+        QVERIFY(checkAgainstChannel(p.value, test).isEmpty());        // equal to the pin
+    }
+
+    void installerArgumentsAreRestricted_data()
+    {
+        QTest::addColumn<QString>("arg");
+        QTest::addColumn<bool>("ok");
+        QTest::newRow("inno") << "/VERYSILENT" << true;
+        QTest::newRow("dash") << "--quiet" << true;
+        QTest::newRow("value") << "/LOG=setup.log" << true;
+        QTest::newRow("no switch") << "VERYSILENT" << false;
+        QTest::newRow("bare slash") << "/" << false;
+        QTest::newRow("quote") << "/DIR=\"x\"" << false;
+        QTest::newRow("newline") << "/A\n/B" << false;
+        QTest::newRow("tab") << "/A\tB" << false;
+        QTest::newRow("too long") << (u"/"_s + QString(kMaxArgLength, u'a')) << false;
+    }
+    void installerArgumentsAreRestricted()
+    {
+        QFETCH(QString, arg); QFETCH(bool, ok);
+        QCOMPARE(isSafeInstallerArg(arg), ok);
+    }
+
+    void unsafeArgumentsMakeAnInstallerNonInstallable()
+    {
+        const QJsonObject f = obj(fixture(u"channel/windows/icesuite-hello-qt.json"_s));
+        const auto p = parseAppFeed(withInstaller(f, [](QJsonObject &i) {
+            i[u"silentArgs"] = QJsonArray{u"/VERYSILENT"_s, u"& calc"_s};
+        }));
+        QVERIFY(p.ok());
+        QVERIFY(!p.value.releases[0].installers[0].isInstallable());
+        QJsonArray many;
+        for (int k = 0; k <= kMaxArgs; ++k) many.append(u"/A"_s);
+        const auto q = parseAppFeed(withInstaller(f, [&](QJsonObject &i) {
+            i[u"scopes"] = QJsonObject{{u"user"_s, many}};
+        }));
+        QVERIFY(!q.value.releases[0].installers[0].isInstallable());
     }
 
     void indexResolvesFeedsOnTheSameSite()
     {
+        const QUrl root(u"https://example.invalid/channel/"_s);
         const QUrl base(u"https://example.invalid/channel/windows/index.json"_s);
-        const auto p = parseChannelIndex(fixture(u"channel/windows/index.json"_s), base);
+        const auto p = parseChannelIndex(fixture(u"channel/windows/index.json"_s), base, root);
         QVERIFY2(p.ok(), qPrintable(p.errors.join(u"; ")));
         QCOMPARE(p.value.apps.size(), qsizetype(2));
         QCOMPARE(p.value.apps[0].feed, QUrl(u"https://example.invalid/channel/windows/icesuite-hello-qt.json"_s));
 
-        QJsonObject idx = obj(fixture(u"channel/windows/index.json"_s));
-        QJsonArray apps = idx[u"apps"].toArray();
-        QJsonObject a = apps[0].toObject();
-        a[u"feed"] = u"https://elsewhere.invalid/evil.json"_s;
-        apps[0] = a; idx[u"apps"] = apps;
-        const auto q = parseChannelIndex(bytes(idx), base);
-        QVERIFY(q.ok());
-        QCOMPARE(q.value.apps.size(), qsizetype(1));               // the off-site feed is dropped
-        QVERIFY(q.warnings.join(u' ').contains(u"leaves the channel's site"));
+        const QJsonObject idx0 = obj(fixture(u"channel/windows/index.json"_s));
+        auto withFirstApp = [&](const char *key, const QString &value) {
+            QJsonObject idx = idx0;
+            QJsonArray apps = idx[u"apps"].toArray();
+            QJsonObject a = apps[0].toObject();
+            a[QLatin1String(key)] = value;
+            apps[0] = a; idx[u"apps"] = apps;
+            return bytes(idx);
+        };
+        // GitHub Pages serves every project from one host: host alone is not "the channel's site"
+        for (const QString &evil : {u"https://elsewhere.invalid/evil.json"_s,
+                                    u"https://example.invalid/other-project/windows/evil.json"_s,
+                                    u"https://example.invalid:8443/channel/windows/evil.json"_s,
+                                    u"http://example.invalid/channel/windows/evil.json"_s,
+                                    u"../../other-project/evil.json"_s}) {
+            const auto q = parseChannelIndex(withFirstApp("feed", evil), base, root);
+            QVERIFY(q.ok());
+            QCOMPARE(q.value.apps.size(), qsizetype(1));               // the off-site feed is dropped
+            QVERIFY2(q.warnings.join(u' ').contains(u"leaves the channel's site"), qPrintable(evil));
+        }
+        // an off-site icon is dropped, the app is kept
+        const auto i = parseChannelIndex(withFirstApp("icon", u"https://example.invalid/other-project/x.svg"_s), base, root);
+        QCOMPARE(i.value.apps.size(), qsizetype(2));
+        QVERIFY(i.value.apps[0].icon.isEmpty());
+        const auto i2 = parseChannelIndex(withFirstApp("icon", u"../icons/x.svg"_s), base, root);
+        QCOMPARE(i2.value.apps[0].icon, QUrl(u"https://example.invalid/channel/icons/x.svg"_s));
 
+        QJsonObject idx = idx0;
         idx[u"indexVersion"] = 9;
-        QVERIFY(!parseChannelIndex(bytes(idx), base).ok());
+        QVERIFY(!parseChannelIndex(bytes(idx), base, root).ok());
     }
 };
 

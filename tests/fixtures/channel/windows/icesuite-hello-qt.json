@@ -5,9 +5,6 @@
   "channel": "test",
   "homepage": "https://github.com/Stealthx3/icesuite-release",
   "updated": "2026-12-20T12:00:00Z",
-  "publisher": {
-    "subject": "CN=Example Publisher"
-  },
   "releases": [
     {
       "version": "0.1.1",

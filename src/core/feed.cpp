@@ -74,13 +74,15 @@ bool dateTime(const QJsonObject &o, const char *key, QDateTime &out, QStringList
     return true;
 }
 
-bool stringList(const QJsonValue &v, QStringList &out)
+bool safeArgList(const QJsonValue &v, QStringList &out)
 {
-    if (!v.isArray()) return false;
+    QStringList args;
+    if (!v.isArray() || v.toArray().size() > kMaxArgs) return false;
     for (const QJsonValue &x : v.toArray()) {
-        if (!x.isString()) return false;
-        out << x.toString();
+        if (!x.isString() || !isSafeInstallerArg(x.toString())) return false;
+        args << x.toString();
     }
+    out = args;
     return true;
 }
 
@@ -105,8 +107,8 @@ bool parseInstaller(const QJsonObject &o, Installer &in, QStringList &why)
     } else in.size = qint64(size.toDouble());
 
     // Proposed fields: optional; a malformed one makes the installer non-installable, never the feed unusable.
-    if (o.contains(u"silentArgs") && !stringList(o.value(u"silentArgs"), in.silentArgs)) {
-        why << QStringLiteral("'silentArgs' is not a list of strings (ignored)"); in.silentArgs.clear();
+    if (o.contains(u"silentArgs") && !safeArgList(o.value(u"silentArgs"), in.silentArgs)) {
+        why << QStringLiteral("'silentArgs' is not a list of safe arguments (ignored)"); in.silentArgs.clear();
     }
     if (o.contains(u"scopes")) {
         const QJsonValue sv = o.value(u"scopes");
@@ -114,7 +116,7 @@ bool parseInstaller(const QJsonObject &o, Installer &in, QStringList &why)
         bool good = sv.isObject();
         for (auto it = so.begin(); good && it != so.end(); ++it) {
             QStringList args;
-            if (!stringList(it.value(), args)) { good = false; break; }
+            if (!safeArgList(it.value(), args)) { good = false; break; }
             if (it.key() == u"user") in.scopes.insert(Scope::User, args);
             else if (it.key() == u"machine") in.scopes.insert(Scope::Machine, args);
             // an unknown scope name is skipped: a newer feed may add one this manager can't offer
@@ -220,7 +222,7 @@ Parsed<AppFeed> parseAppFeed(const QByteArray &json)
     return p;
 }
 
-Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &indexUrl)
+Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &indexUrl, const QUrl &root)
 {
     Parsed<ChannelIndex> p;
     const QJsonObject o = parseObject(json, p.errors);
@@ -249,12 +251,16 @@ Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &index
         str(a, "version", e.version, w, false);
         str(a, "minManagerVersion", e.minManagerVersion, w, false);
         QString icon;
-        if (str(a, "icon", icon, w, false) && !icon.isEmpty()) e.icon = indexUrl.resolved(QUrl(icon));
+        if (str(a, "icon", icon, w, false) && !icon.isEmpty()) {
+            const QUrl u = indexUrl.resolved(QUrl(icon));
+            if (isUnderRoot(u, root)) e.icon = u;
+            else p.warnings << QStringLiteral("%1: icon address leaves the channel's site (ignored)").arg(e.app);
+        }
         if (ok && !slugRe().match(e.app).hasMatch()) { w << QStringLiteral("'app' is not a slug"); ok = false; }
         if (ok) {
             e.feed = indexUrl.resolved(QUrl(feed));
-            // a feed must live on the same site as the index (no redirecting the catalog elsewhere)
-            if (e.feed.scheme() != indexUrl.scheme() || e.feed.host() != indexUrl.host()) {
+            // a feed must live under the configured channel's root: same scheme, host, port and path prefix
+            if (!isUnderRoot(e.feed, root)) {
                 w << QStringLiteral("feed address leaves the channel's site"); ok = false;
             }
         }
@@ -286,9 +292,29 @@ qsizetype selectRelease(const AppFeed &feed, const QString &managerVersion, cons
     return best;
 }
 
-bool unsignedAllowed(const AppFeed &feed, const Release &release)
+bool isSafeInstallerArg(const QString &arg)
 {
-    return feed.channel == u"test" && !release.isSigned;
+    if (arg.size() < 2 || arg.size() > kMaxArgLength) return false;
+    if (arg.front() != u'/' && arg.front() != u'-') return false;
+    for (const QChar c : arg)
+        if (c.unicode() < 0x20 || c.unicode() == 0x7f || c == u'"' || c.category() == QChar::Other_Control) return false;
+    return true;
+}
+
+bool unsignedAllowed(const Channel &channel, const Release &release)
+{
+    return channel.allowsUnsigned() && !release.isSigned;
+}
+
+QStringList checkAgainstChannel(const AppFeed &feed, const Channel &channel)
+{
+    QStringList why;
+    if (feed.channel != channel.name)
+        why << QStringLiteral("the feed is for the %1 channel, not %2").arg(feed.channel, channel.name);
+    if (!feed.publisher.isEmpty() && feed.publisher != channel.publisher)
+        why << QStringLiteral("the feed's publisher differs from the one this manager trusts for the %1 channel")
+                   .arg(channel.name);
+    return why;
 }
 
 } // namespace icesuite

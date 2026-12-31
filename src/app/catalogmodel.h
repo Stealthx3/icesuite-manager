@@ -22,7 +22,7 @@ public:
 
     bool busy() const { return m_client->isBusy(); }
     QString status() const { return m_status; }
-    QString channel() const { return m_client->index().channel; }
+    QString channel() const { return m_client->channel().name; }
 
     Q_INVOKABLE void refresh();
 

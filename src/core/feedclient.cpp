@@ -10,21 +10,15 @@ namespace {
 constexpr qint64 kMaxDocumentBytes = 4 * 1024 * 1024;  // a feed or index is a few KB; refuse anything absurd
 }
 
-QUrl FeedClient::defaultChannelUrl()
-{
-    const QByteArray env = qgetenv("ICESUITE_MANAGER_CHANNEL_URL");
-    return QUrl(env.isEmpty() ? QStringLiteral("https://stealthx3.github.io/icesuite-test/") : QString::fromUtf8(env));
-}
-
-FeedClient::FeedClient(QNetworkAccessManager *nam, QObject *parent)
-    : QObject(parent), m_nam(nam), m_base(defaultChannelUrl())
+FeedClient::FeedClient(QNetworkAccessManager *nam, const Channel &channel, QObject *parent)
+    : QObject(parent), m_nam(nam), m_channel(channel)
 {
 }
 
-void FeedClient::setChannelUrl(const QUrl &base)
+void FeedClient::setChannelRoot(const QUrl &root)
 {
-    m_base = base;
-    if (!m_base.path().endsWith(u'/')) m_base.setPath(m_base.path() + u'/');
+    m_channel.root = root;
+    if (!m_channel.root.path().endsWith(u'/')) m_channel.root.setPath(m_channel.root.path() + u'/');
 }
 
 void FeedClient::refresh()
@@ -34,7 +28,7 @@ void FeedClient::refresh()
     m_feeds.clear();
     m_problems.clear();
     m_pending = 0;
-    const QUrl url = m_base.resolved(QUrl(QStringLiteral("windows/index.json")));
+    const QUrl url = m_channel.root.resolved(QUrl(QStringLiteral("windows/index.json")));
     get(url, [this](QNetworkReply *r) { onIndex(r); });
 }
 
@@ -70,10 +64,14 @@ void FeedClient::onIndex(QNetworkReply *reply)
         emit failed(tr("Couldn't load the channel's app list: %1").arg(reply->errorString()));
         return;
     }
-    const auto parsed = parseChannelIndex(reply->readAll(), reply->url());
+    const auto parsed = parseChannelIndex(reply->readAll(), reply->url(), m_channel.root);
     m_problems << parsed.warnings;
     if (!parsed.ok()) {
         emit failed(tr("The channel's app list can't be used: %1").arg(parsed.errors.join(u"; ")));
+        return;
+    }
+    if (parsed.value.channel != m_channel.name) {
+        emit failed(tr("The app list is for the %1 channel, not %2").arg(parsed.value.channel, m_channel.name));
         return;
     }
     m_index = parsed.value;
@@ -98,8 +96,8 @@ void FeedClient::onFeed(const IndexEntry &entry, QNetworkReply *reply)
         m_problems << tr("%1: its feed names a different app (%2)").arg(entry.app, parsed.value.app);
         return;
     }
-    if (parsed.value.channel != m_index.channel) {
-        m_problems << tr("%1: its feed is for the %2 channel, not %3").arg(entry.app, parsed.value.channel, m_index.channel);
+    if (const QStringList why = checkAgainstChannel(parsed.value, m_channel); !why.isEmpty()) {
+        m_problems << tr("%1: its feed can't be trusted: %2").arg(entry.app, why.join(u"; "));
         return;
     }
     m_feeds.insert(entry.app, parsed.value);

@@ -18,13 +18,12 @@ class FeedClient : public QObject
 {
     Q_OBJECT
 public:
-    // The test channel's site. Override with --channel-url or ICESUITE_MANAGER_CHANNEL_URL (tests, local fixtures).
-    static QUrl defaultChannelUrl();
+    // Reads `channel` (testChannel() by default). The channel's name and publisher pin decide what is trusted.
+    explicit FeedClient(QNetworkAccessManager *nam, const Channel &channel = testChannel(), QObject *parent = nullptr);
 
-    explicit FeedClient(QNetworkAccessManager *nam, QObject *parent = nullptr);
-
-    void setChannelUrl(const QUrl &base);   // the channel's site root; windows/index.json is read below it
-    QUrl channelUrl() const { return m_base; }
+    // Moves the channel to another site root (tests, the lab); its name and publisher pin stay.
+    void setChannelRoot(const QUrl &root);
+    const Channel &channel() const { return m_channel; }
 
     void refresh();                          // fetch the index, then every app's feed
     bool isBusy() const { return m_pending > 0; }
@@ -46,7 +45,7 @@ private:
     void doneOne();
 
     QNetworkAccessManager *m_nam;
-    QUrl m_base;
+    Channel m_channel;
     ChannelIndex m_index;
     QHash<QString, AppFeed> m_feeds;
     QStringList m_problems;

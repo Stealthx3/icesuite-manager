@@ -38,7 +38,7 @@ int main(int argc, char *argv[])
 
     QNetworkAccessManager nam;
     icesuite::FeedClient client(&nam);
-    if (cli.isSet(channel)) client.setChannelUrl(QUrl::fromUserInput(cli.value(channel)));
+    if (cli.isSet(channel)) client.setChannelRoot(QUrl::fromUserInput(cli.value(channel)));
     CatalogModel catalog(&client);
 
     QQmlApplicationEngine engine;

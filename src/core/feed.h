@@ -14,6 +14,8 @@
 #include <QStringList>
 #include <QUrl>
 
+#include "channel.h"
+
 namespace icesuite {
 
 inline constexpr int kFeedVersion = 1;   // the newest app feed version this manager understands
@@ -64,7 +66,7 @@ struct AppFeed {
     QString channel;            // test or stable
     QUrl homepage;
     QDateTime updated;
-    QString publisher;          // field 4: the expected Authenticode subject of signed installers
+    QString publisher;          // field 4: must equal the channel's pinned publisher (checkAgainstChannel)
     QList<Release> releases;    // newest first, as published
 };
 
@@ -94,7 +96,15 @@ struct Parsed {
 };
 
 Parsed<AppFeed> parseAppFeed(const QByteArray &json);
-Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &indexUrl);
+// `indexUrl` is where the index was read (relative addresses resolve against it); every feed and icon must lie under
+// `root`, the configured channel's site root.
+Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &indexUrl, const QUrl &root);
+
+// Installer arguments from a feed (silentArgs, scope arguments): each starts with '/' or '-', has no control
+// characters or quotes, and is at most kMaxArgLength long; at most kMaxArgs per list.
+inline constexpr int kMaxArgLength = 128;
+inline constexpr int kMaxArgs = 16;
+bool isSafeInstallerArg(const QString &arg);
 
 // The release the manager should offer: the newest whose minManagerVersion this manager meets and which has an
 // installer for `arch` (or a neutral one). Returns -1 when none fits.
@@ -102,8 +112,12 @@ qsizetype selectRelease(const AppFeed &feed, const QString &managerVersion, cons
 // The installer of `release` for `arch`, preferring an exact match over neutral; nullptr when none.
 const Installer *selectInstaller(const Release &release, const QString &arch);
 
-// The rule from the binding plan: a signed installer must carry the feed's publisher; an unsigned one is allowed
-// only on the test channel, for a release the feed marks as unsigned.
-bool unsignedAllowed(const AppFeed &feed, const Release &release);
+// The rule from the binding plan, decided by the manager's configured channel (never the feed's own claim): an
+// unsigned installer is allowed only on the test channel, for a release the feed marks as unsigned.
+bool unsignedAllowed(const Channel &channel, const Release &release);
+
+// Checks a parsed feed against the configured channel: its channel must be the configured one, and a publisher it
+// names must equal the channel's pin. Returns the reasons it can't be used (empty when it can).
+QStringList checkAgainstChannel(const AppFeed &feed, const Channel &channel);
 
 } // namespace icesuite

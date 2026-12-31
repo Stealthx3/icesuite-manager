@@ -1,6 +1,8 @@
 # Proposal: the manager's four feed fields and `windows/index.json`
 
-Status: **proposed to icesuite-release through the coordinating session, 31 Dec 2026.** Nothing here changes
+Status: **accepted by the coordinating session on 31 Dec 2026** (fields 1–3 and `index.json` as written, field 4 with
+the publisher pinned in the manager, and the argument rule below). It routes the icesuite-release side once that
+repository's publisher fix has landed. Nothing here changes
 icesuite-release until it is agreed. The manager already parses these fields when they are present, and still lists an
 app whose feed lacks them, without offering to install it (`src/core/feed.h`).
 
@@ -21,6 +23,9 @@ write them from the app's release manifest.
 - Required for `type: "exe"`. For `msi`, `msix` and `zip` the manager knows how to run them quietly (`msiexec /qn`
   with a log, the package manager API, unpacking), so the field is absent there.
 - For the shared Inno Setup script (`tools/windows/installer.iss`), `windows.yml` writes the value above.
+- **Every argument is restricted** (here and in `scopes`): it starts with `/` or `-`, has no control characters or
+  quotes, is 2 to 128 characters long, and a list holds at most 16. icesuite-release's schema states the same
+  pattern, and the manager refuses a list that breaks it, which leaves the installer listed but not installable.
 
 ### 2. Where it can install: `installers[].scopes`
 
@@ -56,11 +61,16 @@ write them from the app's release manifest.
 "publisher": { "subject": "CN=<the SignPath certificate's subject>" }
 ```
 
-- The expected Authenticode subject for every signed installer in this feed. The verifier refuses a signed installer
-  whose signer differs, and refuses an installer that claims `signed: true` but isn't.
-- An unsigned installer passes only when the feed's `channel` is `test` and the release says `signed: false`. That
-  is the binding plan's rule, so stable never accepts an unsigned build.
-- Absent until SignPath is in. While it's absent, the manager installs only unsigned test-channel releases.
+- **The trust is pinned in the manager, not taken from the feed it protects.** Each channel the manager knows carries
+  its allowed signing subject (`src/core/channel.h`). A feed's `publisher` must equal that pin, or the whole feed is
+  refused. The field documents the signer and lets a mismatch show up early; it never widens what is accepted.
+- The verifier refuses a signed installer whose signer isn't the pinned subject, and an installer that claims
+  `signed: true` but isn't signed.
+- An unsigned installer passes only when the manager's **configured** channel is `test` and the release says
+  `signed: false`. The channel named inside a feed or the index never decides this: a feed or index naming another
+  channel than the configured one is refused. So a tampered stable feed claiming "test" can't get an unsigned build
+  through.
+- Absent until SignPath is in, and so is the pin. Meanwhile the manager installs only unsigned test-channel releases.
 
 ## `windows/index.json`
 
@@ -87,7 +97,9 @@ The channel-level catalog, so the manager's catalog is one fetch:
 
 - `publish-windows` (and `build-site`) regenerates it from every `windows/<app>.json` on the site, so it can never
   disagree with the feeds. `summary` and `icon` come from the catalog.
-- `feed` and `icon` are relative to the index. The manager refuses a feed address that leaves the channel's site.
+- `feed` and `icon` are relative to the index. Both must stay on the configured channel's site: the same scheme,
+  host and port, **and** a path under the channel's root (GitHub Pages serves every project from one host, so the
+  host alone isn't enough). An off-site feed drops the app; an off-site icon is ignored.
 - `version` and `minManagerVersion` are the newest release's, so the catalog shows them without waiting for each feed.
 - It is signed like the feeds once P3 signs `windows/<app>.json` (`windows/index.json.sig`), and the manager will
   verify both.

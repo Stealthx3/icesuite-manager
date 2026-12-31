@@ -169,7 +169,12 @@ class TstRunner : public QObject
     QTemporaryDir m_dir;
     QString m_download;                        // an unsigned program: this one
 
-    QString data() { return m_dir.filePath(QString::fromLatin1(QTest::currentTestFunction()) + u'-' + QString::fromLatin1(QTest::currentDataTag() ? QByteArray(QTest::currentDataTag()).toHex() : "x")); }
+    // one folder per test and row, the same each time it is asked for within one
+    QString data()
+    {
+        const QByteArray tag(QTest::currentDataTag());
+        return m_dir.filePath(QStringLiteral("%1-%2").arg(QLatin1String(QTest::currentTestFunction())).arg(qHash(tag, 0), 0, 16));
+    }
     static QString installer(const char *name) { return QDir(qEnvironmentVariable("ICESUITE_TEST_INSTALLERS")).filePath(QString::fromLatin1(name)); }
     static void uninstall(const QString &app)
     {

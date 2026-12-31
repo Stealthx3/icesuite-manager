@@ -247,6 +247,12 @@ std::optional<Refusal> refusal(const std::variant<Outcome, Refused> &r)
     if (const auto *no = std::get_if<Refused>(&r)) { qInfo("refused: %s", qPrintable(no->detail)); return no->why; }
     return std::nullopt;
 }
+QStringList named(const Recovery &r)
+{
+    QStringList l;
+    for (const Unresolved &u : r.unresolved) l << QStringLiteral("%1 %2").arg(u.app).arg(int(u.why));
+    return l;
+}
 void installsFor(World &w, Scope scope, const QString &version) { w.entries.entries = {entry(scope, version, 200)}; }
 
 } // namespace
@@ -592,7 +598,7 @@ private slots:
         QCOMPARE(int(std::get<Outcome>(r).result), int(Result::CantCheck));
         const auto all = recover(s);
         QVERIFY(all.outcomes.empty());
-        QCOMPARE(all.unresolved, QStringList{kApp});
+        QCOMPARE(named(all), QStringList{QStringLiteral("%1 %2").arg(kApp).arg(int(Unresolved::MayStillRun))});
         QCOMPARE(s.runFolders().size(), qsizetype(1));
         QCOMPARE(s.recordedApps().size(), qsizetype(1));
         s.secondUnknown = false;
@@ -613,7 +619,7 @@ private slots:
             const auto all = recover(s);
             CloseHandle(h);
             QVERIFY(all.outcomes.empty());
-            QCOMPARE(all.unresolved, QStringList{kApp});
+            QCOMPARE(named(all), QStringList{QStringLiteral("%1 %2").arg(kApp).arg(int(Unresolved::RecordClosed))});
         }
         QCOMPARE(s.recordedApps().size(), qsizetype(1));
         QCOMPARE(recover(s).outcomes.size(), size_t(1));
@@ -629,7 +635,7 @@ private slots:
         QVERIFY(s.saveRecord(kApp, QByteArray(ours).replace("\"format\": 1", "\"format\": 2")));
         const auto all = recover(s);
         QVERIFY(all.outcomes.empty());
-        QCOMPARE(all.unresolved, QStringList{kApp});
+        QCOMPARE(named(all), QStringList{QStringLiteral("%1 %2").arg(kApp).arg(int(Unresolved::NewerManager))});
         QCOMPARE(s.recordedApps().size(), qsizetype(1));
         QCOMPARE(s.runFolders().size(), qsizetype(1));                    // nor is its folder ours to delete
     }
@@ -677,12 +683,38 @@ private slots:
         QVERIFY(s.saveRecord(other, s.readRecord(kApp).bytes.replace("4242", "1").replace(s.runFolders().value(0).toLatin1(), "run-" + QByteArray(32, 'b'))));
         w.timeouts = 20;
         QStringList settled, still;
-        const auto outcomes = recover(s, [&](const Outcome &o) { settled << o.app; }, [&](const QString &app) { still << app; }).outcomes;
+        const auto outcomes = recover(s, {[&](const Outcome &o) { settled << o.app; }, {}, [&](const QString &app) { still << app; }}).outcomes;
         QCOMPARE(settled, QStringList({other, kApp}));                    // each told as soon as it was known
         QCOMPARE(still, QStringList{kApp});
         QCOMPARE(outcomes.size(), size_t(2));
         QCOMPARE(outcomes[0].app, other);
         QCOMPARE(outcomes[1].app, kApp);
+    }
+
+    void whatCantBeSortedOutIsToldAtOnce()
+    {
+        const QString newer = QStringLiteral("icesuite-newer");
+        World w;
+        crashDuringInstall(w);
+        TestSystem s(data(), w);
+        QVERIFY(s.saveRecord(newer, "{\"format\": 9}"));
+        w.timeouts = 1000000;                                             // the first app's installer never ends
+        QStringList news;
+        const auto all = recover(s, {{}, [&](const Unresolved &u) { news << u.app; }, [&](const QString &app) { news << app; s.stopWaiting(); }});
+        QCOMPARE(news, QStringList({newer, kApp}));
+        QCOMPARE(named(all), QStringList{QStringLiteral("%1 %2").arg(newer).arg(int(Unresolved::NewerManager))});
+    }
+
+    // A newer manager may keep its folder's name elsewhere: then no folder is known to be a leftover.
+    void aNewerRecordWithoutAFolderKeepsThemAll()
+    {
+        World w;
+        crashDuringInstall(w);
+        w.processAlive = false;
+        TestSystem s(data(), w);
+        QVERIFY(s.saveRecord(kApp, "{\"format\": 9}"));
+        (void)recover(s);
+        QCOMPARE(s.runFolders().size(), qsizetype(1));
     }
 
     void closingTheWindowEndsTheWaitNotTheInstall()
@@ -746,7 +778,7 @@ private slots:
         if (point < 0) s.stopWaiting();
         else s.stopAt = System::Point(point);
         const auto r = run(s, std::move(std::get<PreparedInstall>(p)));
-        QVERIFY(refusal(r));
+        QCOMPARE(int(refusal(r).value()), int(Refusal::Closing));
         QVERIFY(!ran && !w.processAlive);
         QVERIFY(s.recordedApps().isEmpty() && s.runFolders().isEmpty());
     }
@@ -758,7 +790,7 @@ private slots:
         w.processAlive = false;
         TestSystem s(data(), w);
         std::optional<Refusal> no = Refusal::NotStarted;
-        (void)recover(s, [&](const Outcome &) { no = refusal(prepare(s, requestFor(m_download, QStringLiteral("1.0.0")))); });
+        (void)recover(s, {[&](const Outcome &) { no = refusal(prepare(s, requestFor(m_download, QStringLiteral("1.0.0")))); }, {}, {}});
         QVERIFY(!no);
     }
 
@@ -872,7 +904,8 @@ private slots:
         QString error;
         auto f = real.makeRunFolder(&error), other = real.makeRunFolder(&error);
         QVERIFY2(f && other, qPrintable(error));
-        const QString mine = QStringLiteral("installer-") + f->name.mid(4, 8);
+        const QString mine = installerName(f->name);
+        QCOMPARE(QFileInfo(f->installer).fileName(), mine + QStringLiteral(".exe"));
         for (const QString &ending : {QStringLiteral(".exe"), QStringLiteral(".tmp")}) {
             const ClosedProgram p(m_dir.filePath(mine + ending));
             QVERIFY(p.ok);
@@ -1053,7 +1086,7 @@ private slots:
         }
         QVERIFY(crashed);
         LiveSystem next(data());
-        const auto outcomes = recover(next, {}, [](const QString &) { stuck(); }).outcomes;
+        const auto outcomes = recover(next, {{}, {}, [](const QString &) { stuck(); }}).outcomes;
         QCOMPARE(outcomes.size(), size_t(1));
         QCOMPARE(int(outcomes[0].result), int(Result::Installed));
         QCOMPARE(outcomes[0].exitCode.value(), quint32(0));              // it waited for the installer, not only for the entry
@@ -1115,13 +1148,13 @@ private slots:
         LiveSystem s(data());
         auto p = prepare(s, requestFor(installer("slow-1.0.0.exe"), QStringLiteral("1.0.0"), app));
         QVERIFY(!refusal(p));
-        const QString folder = s.runFolderPath(s.runFolders().value(0));
+        const QString folder = s.runFolderPath(s.runFolders().value(0)), name = installerName(s.runFolders().value(0));
         bool ended = false;
         std::thread killer([&] {
             for (int i = 0; i < 100 && !ended; ++i) {
                 Sleep(200);
-                if (!s.openPrograms(folder).names.contains(QStringLiteral("installer.tmp"), Qt::CaseInsensitive)) continue;
-                ended = QProcess::execute(QStringLiteral("taskkill"), {QStringLiteral("/F"), QStringLiteral("/IM"), QStringLiteral("installer.exe")}) == 0;
+                if (!s.openPrograms(folder).names.contains(name + QStringLiteral(".tmp"), Qt::CaseInsensitive)) continue;
+                ended = QProcess::execute(QStringLiteral("taskkill"), {QStringLiteral("/F"), QStringLiteral("/IM"), name + QStringLiteral(".exe")}) == 0;
             }
         });
         const auto r = run(s, std::move(std::get<PreparedInstall>(p)), stuck);

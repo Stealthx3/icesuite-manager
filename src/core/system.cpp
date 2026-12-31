@@ -1,9 +1,10 @@
 #include "system.h"
 
 #include <QDir>
-#include <QMap>
+#include <QDirIterator>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QUuid>
 
 #include <map>
@@ -84,10 +85,18 @@ QString realProgramOf(HANDLE process)
     const QString real = h ? finalPath(h.get()) : QString();
     return real.isEmpty() ? program : real;
 }
-// What our copy of an installer is called, and the second program Inno Setup makes of it.
-bool isInstallerName(const QString &name)
+// The names of the programs in an app's folder, in lower case. False when there is too much in it to look through.
+bool programNames(const QString &folder, QSet<QString> *names)
 {
-    return name.compare(QStringLiteral("installer.exe"), Qt::CaseInsensitive) == 0 || name.compare(QStringLiteral("installer.tmp"), Qt::CaseInsensitive) == 0;
+    int left = 20000;
+    QDirIterator it(folder, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        if (--left < 0) return false;
+        it.next();
+        const QString name = it.fileName().toLower();
+        if (name.endsWith(u".exe")) names->insert(name);
+    }
+    return true;
 }
 // Where a folder really is, following links, ending in a backslash.
 QString realFolder(const QString &folder, bool *missing)
@@ -207,6 +216,8 @@ bool isRunFolderName(const QString &name)
     return re.match(name).hasMatch();
 }
 
+QString installerName(const QString &runFolder) { return QStringLiteral("installer-") + runFolder.mid(4, 8); }
+
 System::System(const QString &dataFolder) : m_data(QDir::cleanPath(QDir(dataFolder).absolutePath())) {}
 System::~System() = default;
 
@@ -253,16 +264,22 @@ OpenPrograms System::openPrograms(const QString &folder) const
     e.dwSize = sizeof(e);
     if (in.isEmpty() || !all || !Process32FirstW(all.get(), &e)) return {{}, false};
     OpenPrograms found;
-    const bool ours = QDir::cleanPath(folder).startsWith(m_data + QStringLiteral("/runs/"), Qt::CaseInsensitive);
+    // Most programs we may not look at are Windows' own or another account's. Only their names are left to go by.
+    QSet<QString> suspects;
+    bool listed = true;
+    const QString path = QDir::cleanPath(folder), run = path.section(u'/', -1);
+    if (isRunFolderName(run) && path.compare(runFolderPath(run), Qt::CaseInsensitive) == 0)
+        suspects = {installerName(run) + QStringLiteral(".exe"), installerName(run) + QStringLiteral(".tmp")};
+    else
+        listed = programNames(folder, &suspects);
     bool unseen = false;
     do {
         const QString name = QString::fromWCharArray(e.szExeFile);
         const Handle p(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID));
         const QString program = p ? realProgramOf(p.get()) : QString();
         if (program.startsWith(in, Qt::CaseInsensitive)) found.names << name;
-        // One we may not ask usually belongs to Windows or someone else. But our installer looks like that too when it was
-        // given another account's administrator rights, so its name alone means "can't tell".
-        else if (program.isEmpty() && ours && isInstallerName(name)) unseen = true;
+        // our installer looks like this once it was given another account's rights, and an app that is open in another account
+        else if (program.isEmpty() && (!listed || suspects.contains(name.toLower()))) unseen = true;
     } while (Process32NextW(all.get(), &e));
     found.known = GetLastError() == ERROR_NO_MORE_FILES && !unseen;
     found.names.removeDuplicates();
@@ -310,6 +327,7 @@ std::optional<RunFolder> System::makeRunFolder(QString *error)
     f.name = QStringLiteral("run-") + QUuid::createUuid().toString(QUuid::Id128);
     const QString path = runs + u'/' + f.name;
     f.setup = path + QStringLiteral("/setup");
+    f.installer = f.setup + u'/' + installerName(f.name) + QStringLiteral(".exe");
     f.temp = path + QStringLiteral("/temp");
     for (const QString &p : {path, f.setup, f.temp})                        // fails when it already exists
         if (!CreateDirectoryW(wide(exact(p)), nullptr)) { *error = lastError("can't make a private folder"); return std::nullopt; }
@@ -457,7 +475,9 @@ QString System::runFolderPath(const QString &name) const { return m_data + QStri
 
 void System::removeRecord(const QString &app)
 {
-    if (!uninstallKeyFor(app).isEmpty()) QFile::remove(m_data + QStringLiteral("/records/%1.json").arg(app));
+    if (uninstallKeyFor(app).isEmpty()) return;
+    const QString path = m_data + QStringLiteral("/records/%1.json").arg(app);
+    for (int i = 0; i < 20 && !QFile::remove(path) && QFile::exists(path); ++i) Sleep(50);
 }
 
 QStringList System::runFolders() const

@@ -33,7 +33,8 @@ struct RightsSigns {
 };
 Elevation judgeElevation(const std::optional<RightsSigns> &signs);
 
-// Programs running from a folder.
+// Programs running from a folder. One that Windows won't let us look at counts as "can't say" when its name fits: for a
+// private folder, its installer's own name; for an app's folder, that of any program in there.
 struct OpenPrograms {
     QStringList names;
     bool known = true;               // false: Windows couldn't say, which never counts as "none"
@@ -56,6 +57,7 @@ public:
 struct RunFolder {
     QString name;                    // "run-" and 32 hex digits
     QString setup;                   // holds the installer and nothing else
+    QString installer;               // where the installer goes: its name is this folder's own (installerName)
     QString temp;                    // the installer's TEMP
     std::unique_ptr<Hold> inUse;     // keeps another manager from cleaning it up
 };
@@ -109,7 +111,7 @@ public:
     virtual bool saveRecord(const QString &app, const QByteArray &json);
     virtual QStringList recordedApps() const;
     virtual StoredRecord readRecord(const QString &app) const;
-    virtual void removeRecord(const QString &app);
+    virtual void removeRecord(const QString &app);                            // tries for a moment: another manager may be reading it
     virtual QStringList runFolders() const;                                   // names only
     QString runFolderPath(const QString &name) const;
     // Never through a link, never one a manager holds, never one a program runs from (or where that can't be told).
@@ -124,5 +126,8 @@ private:
 };
 
 bool isRunFolderName(const QString &name);
+// "installer-" and the first 8 hex digits of the run folder's name. Inno Setup calls its second program the same, with .tmp.
+// So an installer can be told by its name even when nothing else about it can be seen, and never mistaken for another's.
+QString installerName(const QString &runFolder);
 
 } // namespace icesuite

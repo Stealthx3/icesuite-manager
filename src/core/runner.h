@@ -33,6 +33,7 @@ enum class Refusal {
     Changed,             // something changed between prepare() and run(): start again
     NeedsElevation,      // Windows wants administrator rights before it even starts
     NotStarted,
+    Closing,             // the window is closing (System::stopWaiting): nothing was started
 };
 struct Refused {
     Refusal why;
@@ -105,18 +106,32 @@ inline constexpr quint32 kRestartFirst = 8;       // Inno Setup's own number
 Result judge(const Inventory &before, const Inventory &after, const QString &version, std::optional<quint32> exitCode);
 
 std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequest &request);
-// `stillRunning` is called once if the installer takes longer than System::patienceMs(). It is never ended.
+// `stillRunning` is called once, on this thread, if the installer takes longer than System::patienceMs(). It is never ended.
 std::variant<Outcome, Refused> run(System &system, PreparedInstall &&install, const std::function<void()> &stillRunning = {});
 
+// An app whose record can't be sorted out now, and so can't be installed. Say so, by name, with what helps.
+struct Unresolved {
+    enum Why {
+        RecordClosed,        // the record can't be opened: restart the PC
+        MayStillRun,         // Windows can't say whether its installer still runs: restart the PC
+        NewerManager,        // a newer manager wrote the record: update IceSuite Manager; a restart doesn't help
+    };
+    QString app;
+    Why why;
+};
 struct Recovery {
     std::vector<Outcome> outcomes;
-    // Apps whose record can't be sorted out now: it can't be opened, a newer manager wrote it, or Windows can't say whether the installer still
-    // runs. Until that changes they can't be installed; restarting the PC settles most of it. Say so, by name.
-    QStringList unresolved;
+    std::vector<Unresolved> unresolved;
 };
-// Ends only when every installer it waits for has ended, which may be never: on a worker thread, with `settled` telling the
-// window about each app as soon as it is known. Finished ones come first; one that hangs holds up no other.
-Recovery recover(System &system, const std::function<void(const Outcome &)> &settled = {},
-                 const std::function<void(const QString &app)> &stillRunning = {});
+// Told about each app as soon as it is known, because recover() itself may not return for hours. Called on the thread that
+// runs recover(), never on the window's. By then the app is unlocked and cleaned up, so a repair can start at once.
+struct RecoveryNews {
+    std::function<void(const Outcome &)> settled;
+    std::function<void(const Unresolved &)> unresolved;
+    std::function<void(const QString &app)> stillRunning;
+};
+// Ends only when every installer it waits for has ended, which may be never: on a worker thread. Finished ones come first; one
+// that hangs holds up no other.
+Recovery recover(System &system, const RecoveryNews &news = {});
 
 } // namespace icesuite

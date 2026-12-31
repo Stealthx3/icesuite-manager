@@ -80,8 +80,14 @@ struct Record {
     quint64 processStart = 0;
 
     static constexpr int kFormat = 1;
-    // Written by a newer manager: not ours to judge, and not damaged either.
-    static bool isNewer(const QByteArray &bytes) { return QJsonDocument::fromJson(bytes).object().value(u"format").toInt() > kFormat; }
+    // Written by a newer manager: not ours to judge, and not damaged either. Its folder isn't ours to delete, if it names one.
+    static bool isNewer(const QByteArray &bytes, QString *folder)
+    {
+        const QJsonObject o = QJsonDocument::fromJson(bytes).object();
+        if (o.value(u"format").toInt() <= kFormat) return false;
+        *folder = o.value(u"folder").toString();
+        return true;
+    }
 
     QByteArray toBytes() const
     {
@@ -125,7 +131,11 @@ public:
             m_exitCode = m_process->exitCode();
             m_process = nullptr;
         }
-        const OpenPrograms open = system.openPrograms(m_folder);
+        OpenPrograms open = system.openPrograms(m_folder);
+        if (!open.none() && m_exitCode) {                  // one that just ended may be listed for a moment longer
+            system.pause(kSecondLookMs);
+            open = system.openPrograms(m_folder);
+        }
         if (open.none()) return State::Over;
         // Normally the first program waits for the second. Anything still here outlived it, so its answer says nothing.
         m_exitCode.reset();
@@ -136,7 +146,7 @@ public:
     std::optional<quint32> exitCode() const { return m_exitCode; }        // once over
 
 private:
-    static constexpr int kUnknownLooks = 10;
+    static constexpr int kUnknownLooks = 10, kSecondLookMs = 100;
     InstallerProcess *m_process;
     QString m_folder;
     std::optional<quint32> m_exitCode;
@@ -224,7 +234,7 @@ std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequ
     auto folder = system.makeRunFolder(&error);
     if (!folder) return Refused{Refusal::FolderFailed, error};
     p.m_folder = std::move(*folder);
-    const QString copy = p.m_folder.setup + QStringLiteral("/installer.exe");
+    const QString copy = p.m_folder.installer;
     if (!system.copyIn(r.downloadedFile, copy, r.installer.size, &error)) return Refused{Refusal::FolderFailed, error};
 
     // 5. check the copy, and hold it from here on
@@ -244,12 +254,14 @@ std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequ
 struct Runner {
     static std::variant<Outcome, Refused> run(System &system, PreparedInstall p, const std::function<void()> &stillRunning)
     {
+        if (system.stopped()) return Refused{Refusal::Closing, {}};
         // the person may have taken a while to say yes: look again
         if (auto no = refusedForElevation(system)) return *no;
         const Inventory now = system.installed(p.m_app);
         if (auto no = refusedForState(system, now, p.m_personSaysClosed)) return *no;
         if (now.entries != p.m_before.entries) return Refused{Refusal::Changed, {}};
 
+        if (system.stopped()) return Refused{Refusal::Closing, {}};
         // 7. start it paused, make sure it is our file, write the record, let it go
         auto started = system.startPaused(p.m_program, p.m_arguments, p.m_folder.temp);
         if (!started.process) return Refused{started.needsElevation ? Refusal::NeedsElevation : Refusal::NotStarted, started.error};
@@ -264,6 +276,10 @@ struct Runner {
         record.processStart = process.startTime();
         if (!system.saveRecord(p.m_app, record.toBytes())) return Refused{Refusal::NotStarted, QStringLiteral("can't write the install record")};
         system.reached(System::Point::Recorded);
+        if (system.stopped()) {                            // the last chance: it hasn't run yet, and ends with `started`
+            system.removeRecord(p.m_app);
+            return Refused{Refusal::Closing, {}};
+        }
         if (!process.letGo()) {
             system.removeRecord(p.m_app);
             return Refused{Refusal::NotStarted, QStringLiteral("it couldn't be started after the checks")};
@@ -294,15 +310,20 @@ std::variant<Outcome, Refused> run(System &system, PreparedInstall &&install, co
     return Runner::run(system, std::move(install), stillRunning);
 }
 
-Recovery recover(System &system, const std::function<void(const Outcome &)> &settled, const std::function<void(const QString &)> &stillRunning)
+Recovery recover(System &system, const RecoveryNews &news)
 {
     Recovery all;
     // it deletes files in folders the user's programs can change, so never as administrator
     if (system.elevation() != Elevation::Normal) return all;
 
-    const auto report = [&](Result result, const QString &app, const QString &version, std::optional<quint32> exitCode) {
-        all.outcomes.push_back({result, app, version, exitCode});
-        if (settled) settled(all.outcomes.back());
+    // Both only once the app is unlocked and cleaned up: whoever hears it may start a repair at once.
+    const auto settle = [&](const Outcome &o) {
+        all.outcomes.push_back(o);
+        if (news.settled) news.settled(o);
+    };
+    const auto giveUp = [&](const QString &app, Unresolved::Why why) {
+        all.unresolved.push_back({app, why});
+        if (news.unresolved) news.unresolved(all.unresolved.back());
     };
     struct Pending {
         QString app;
@@ -313,16 +334,25 @@ Recovery recover(System &system, const std::function<void(const Outcome &)> &set
         bool told = false;
     };
     std::vector<Pending> pending;
-    QSet<QString> owned;                                   // folders that a readable record speaks for
+    QSet<QString> owned;                                   // folders that a record speaks for
+    bool allNamed = true;                                  // false: a newer manager's record speaks for one we can't tell
     std::vector<std::pair<QString, std::unique_ptr<Hold>>> damaged;
+    std::vector<Unresolved> stuck;
     for (const QString &app : system.recordedApps()) {
         auto lock = system.lockApp(app);
         // read it only now: until we had the lock, another manager could still finish with it
         const StoredRecord stored = system.readRecord(app);
         const auto record = stored.state == StoredRecord::Read ? Record::fromBytes(stored.bytes) : std::nullopt;
         if (record) owned << record->folder;
+        QString newerFolder;
+        const bool newer = Record::isNewer(stored.bytes, &newerFolder);
+        if (newer) {
+            owned << newerFolder;
+            allNamed &= isRunFolderName(newerFolder);
+        }
         if (!lock || stored.state == StoredRecord::Missing) continue;    // another manager is at it, or was
-        if (stored.state == StoredRecord::Unreadable || Record::isNewer(stored.bytes)) { all.unresolved << app; continue; }
+        if (stored.state == StoredRecord::Unreadable) { stuck.push_back({app, Unresolved::RecordClosed}); continue; }
+        if (newer) { stuck.push_back({app, Unresolved::NewerManager}); continue; }
         if (!record) { damaged.emplace_back(app, std::move(lock)); continue; }
         Pending p{app, *record, std::move(lock), nullptr, nullptr};
         const QString folder = system.runFolderPath(record->folder);
@@ -330,20 +360,27 @@ Recovery recover(System &system, const std::function<void(const Outcome &)> &set
         p.watch = std::make_unique<Watch>(p.process.get(), folder);
         pending.push_back(std::move(p));
     }
+    for (const Unresolved &u : stuck) giveUp(u.app, u.why);
 
     const auto lookAtAll = [&] {
-        for (auto it = pending.begin(); it != pending.end();) {
-            const Watch::State state = it->watch->look(system, 0);
-            if (state == Watch::State::Running) { ++it; continue; }
-            if (state == Watch::State::CantTell) {
-                all.unresolved << it->app;
-            } else {
-                report(judge(it->record.before, system.installed(it->app), it->record.version, it->watch->exitCode()), it->app, it->record.version, it->watch->exitCode());
-                system.removeRunFolder(it->record.folder);
-                system.removeRecord(it->app);              // before its lock goes
-                owned.remove(it->record.folder);
+        for (size_t i = 0; i < pending.size();) {
+            const Watch::State state = pending[i].watch->look(system, 0);
+            if (state == Watch::State::Running) { ++i; continue; }
+            std::optional<Outcome> outcome;
+            const QString app = pending[i].app;
+            {
+                const Pending p = std::move(pending[i]);
+                pending.erase(pending.begin() + std::ptrdiff_t(i));
+                if (state == Watch::State::Over) {
+                    const auto exitCode = p.watch->exitCode();
+                    outcome = Outcome{judge(p.record.before, system.installed(app), p.record.version, exitCode), app, p.record.version, exitCode};
+                    system.removeRunFolder(p.record.folder);
+                    system.removeRecord(app);              // before its lock goes, with p
+                    owned.remove(p.record.folder);
+                }
             }
-            it = pending.erase(it);
+            if (outcome) settle(*outcome);
+            else giveUp(app, Unresolved::MayStillRun);
         }
     };
     lookAtAll();                                           // the finished ones, before waiting for anything
@@ -353,21 +390,23 @@ Recovery recover(System &system, const std::function<void(const Outcome &)> &set
     bool quiet = true;
     for (const QString &name : system.runFolders())
         if (!owned.contains(name) && !system.openPrograms(system.runFolderPath(name)).none()) quiet = false;
-    for (const auto &[app, lock] : damaged) {
-        if (!quiet) { all.unresolved << app; continue; }
-        report(Result::CantCheck, app, {}, std::nullopt);
-        system.removeRecord(app);
+    if (quiet)
+        for (const auto &[app, lock] : damaged) system.removeRecord(app);
+    if (allNamed)
+        for (const QString &name : system.runFolders())
+            if (!owned.contains(name)) system.removeRunFolder(name);     // leftovers; one in use refuses by itself
+    for (auto &[app, lock] : damaged) {
+        lock.reset();
+        if (quiet) settle({Result::CantCheck, app, {}, std::nullopt});
+        else giveUp(app, Unresolved::MayStillRun);
     }
-    for (const QString &name : system.runFolders())
-        if (!owned.contains(name)) system.removeRunFolder(name);     // leftovers; one in use refuses by itself
-    damaged.clear();
 
     for (qint64 waited = 0; !pending.empty() && !system.stopped(); waited += kLookEveryMs) {
         system.pause(kLookEveryMs);
         lookAtAll();
         if (waited + kLookEveryMs < system.patienceMs()) continue;
         for (Pending &p : pending)
-            if (!p.told) { p.told = true; if (stillRunning) stillRunning(p.app); }
+            if (!p.told) { p.told = true; if (news.stillRunning) news.stillRunning(p.app); }
     }
     return all;
 }

@@ -759,6 +759,16 @@ private slots:
         QVERIFY(SetKernelObjectSecurity(h, DACL_SECURITY_INFORMATION, nobody));
         LocalFree(nobody);
         CloseHandle(h);
+        {
+            // GitHub's runner holds the debug privilege, which opens everything; an ordinary program doesn't have it
+            HANDLE token = nullptr;
+            QVERIFY(OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token));
+            TOKEN_PRIVILEGES off{};
+            off.PrivilegeCount = 1;
+            QVERIFY(LookupPrivilegeValueW(nullptr, L"SeDebugPrivilege", &off.Privileges[0].Luid));
+            QVERIFY(AdjustTokenPrivileges(token, FALSE, &off, 0, nullptr, nullptr));
+            CloseHandle(token);
+        }
         QVERIFY(!OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id));
         const OpenPrograms seen = real.openPrograms(folder);
         p.kill();

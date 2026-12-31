@@ -58,6 +58,7 @@ int main(int argc, char *argv[])
         };
         QObject::connect(&client, &icesuite::FeedClient::finished, &app, [&, write] {
             QByteArray text = "window: " + QByteArray(engine.rootObjects().isEmpty() ? "none" : "open") + "\n";
+            if (!catalog.sourceNotice().isEmpty()) text += "notice: " + catalog.sourceNotice().toUtf8() + "\n";
             text += "channel: " + client.index().channel.toUtf8() + "\n";
             for (int i = 0; i < catalog.rowCount(); ++i) {
                 const QModelIndex ix = catalog.index(i);

@@ -11,6 +11,8 @@ class CatalogModel : public QAbstractListModel
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString channel READ channel NOTIFY statusChanged)
+    // Non-empty when the channel's source was overridden: shown in a banner for as long as the window is open.
+    Q_PROPERTY(QString sourceNotice READ sourceNotice CONSTANT)
 public:
     enum Role { AppRole = Qt::UserRole + 1, NameRole, SummaryRole, VersionRole, InstallableRole, NoteRole };
 
@@ -23,6 +25,7 @@ public:
     bool busy() const { return m_client->isBusy(); }
     QString status() const { return m_status; }
     QString channel() const { return m_client->channel().name; }
+    QString sourceNotice() const;
 
     Q_INVOKABLE void refresh();
 

@@ -213,6 +213,41 @@ private slots:
         QVERIFY(!q.value.releases[0].installers[0].isInstallable());
     }
 
+    void underRootRefusesEncodedClimbs_data()
+    {
+        QTest::addColumn<QString>("url");
+        QTest::addColumn<bool>("under");
+        QTest::newRow("plain") << "https://example.invalid/channel/windows/a.json" << true;
+        QTest::newRow("encoded name") << "https://example.invalid/channel/windows/a%20b.json" << true;
+        QTest::newRow("dotdot") << "https://example.invalid/channel/../other/a.json" << false;
+        QTest::newRow("encoded dots") << "https://example.invalid/channel/%2e%2e/other/a.json" << false;
+        QTest::newRow("upper encoded dots") << "https://example.invalid/channel/%2E%2E/other/a.json" << false;
+        QTest::newRow("dots encoded slash") << "https://example.invalid/channel/..%2fother/a.json" << false;
+        QTest::newRow("backslash") << "https://example.invalid/channel/..%5cother/a.json" << false;
+        QTest::newRow("prefix lookalike") << "https://example.invalid/channel-evil/a.json" << false;
+        QTest::newRow("case host") << "https://EXAMPLE.invalid/channel/a.json" << true;
+        QTest::newRow("user info") << "https://x@example.invalid/channel/a.json" << false;   // pii-scan: allow (user-info URL test case)
+        QTest::newRow("explicit default port") << "https://example.invalid:443/channel/a.json" << true;
+    }
+    void underRootRefusesEncodedClimbs()
+    {
+        QFETCH(QString, url); QFETCH(bool, under);
+        QCOMPARE(isUnderRoot(QUrl(url), QUrl(u"https://example.invalid/channel/"_s)), under);
+    }
+
+    void overridingTheRootIsMarkedAndBlocksElevation()
+    {
+        Channel c = testChannel();
+        QVERIFY(!c.overridden);
+        QVERIFY(c.allowsElevated());
+        overrideRoot(c, QUrl(u"https://example.invalid/somewhere"_s));
+        QVERIFY(c.overridden);
+        QVERIFY(!c.allowsElevated());
+        QCOMPARE(c.root.path(), u"/somewhere/"_s);
+        QCOMPARE(c.name, u"test"_s);      // the name stays, and so does the (empty) publisher pin
+        QVERIFY(c.publisher.isEmpty());
+    }
+
     void indexResolvesFeedsOnTheSameSite()
     {
         const QUrl root(u"https://example.invalid/channel/"_s);

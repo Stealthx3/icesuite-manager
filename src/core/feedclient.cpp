@@ -17,8 +17,7 @@ FeedClient::FeedClient(QNetworkAccessManager *nam, const Channel &channel, QObje
 
 void FeedClient::setChannelRoot(const QUrl &root)
 {
-    m_channel.root = root;
-    if (!m_channel.root.path().endsWith(u'/')) m_channel.root.setPath(m_channel.root.path() + u'/');
+    overrideRoot(m_channel, root);
 }
 
 void FeedClient::refresh()
@@ -36,18 +35,32 @@ void FeedClient::get(const QUrl &url, std::function<void(QNetworkReply *)> done)
 {
     ++m_pending;
     QNetworkRequest req(url);
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    // follow redirects only on the same site (each hop checked here, the final address again on finish)
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);
     req.setTransferTimeout(30000);
     req.setHeader(QNetworkRequest::UserAgentHeader,
                   QStringLiteral("IceSuiteManager/%1").arg(QLatin1String(ICESUITE_MANAGER_VERSION)));
     QNetworkReply *reply = m_nam->get(req);
     const quint64 gen = m_generation;
+    connect(reply, &QNetworkReply::redirected, reply, [this, reply](const QUrl &to) {
+        if (isUnderRoot(to, m_channel.root)) emit reply->redirectAllowed();
+        else reply->abort();
+    });
     connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 got, qint64) {
         if (got > kMaxDocumentBytes) reply->abort();
     });
     connect(reply, &QNetworkReply::finished, this, [this, reply, gen, done] {
         reply->deleteLater();
         if (gen != m_generation) return;  // a newer refresh started meanwhile
+        // the address that answered, after any redirect, must still be on the channel's site
+        if (reply->error() == QNetworkReply::NoError && !isUnderRoot(reply->url(), m_channel.root)) {
+            m_problems << tr("%1 was redirected off the channel's site, to %2")
+                              .arg(reply->request().url().toDisplayString(), reply->url().toDisplayString());
+            if (reply->request().url().path().endsWith(u"/windows/index.json"))
+                emit failed(tr("The channel's app list was redirected off its site"));
+            doneOne();
+            return;
+        }
         done(reply);
         doneOne();
     });

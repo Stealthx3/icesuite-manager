@@ -1,5 +1,6 @@
 // The feed client end to end against a fixture channel served from the file system.
 #include "feedclient.h"
+#include "httpserver.h"
 
 #include <QDir>
 #include <QFile>
@@ -83,6 +84,54 @@ private slots:
         QCOMPARE(client.feeds().size(), qsizetype(1));              // only the untouched app
         QVERIFY(!client.feeds().contains(QStringLiteral("icesuite-hello-qt")));
         QVERIFY(client.problems().join(u' ').contains(u"can't be trusted"));
+    }
+
+    void anIndexRedirectedOffTheChannelIsRefused()
+    {
+        HttpServer srv;
+        QFile idx(QStringLiteral(FIXTURES_DIR "/channel/windows/index.json"));
+        QVERIFY(idx.open(QIODevice::ReadOnly));
+        const QByteArray body = idx.readAll();
+        srv.route("/chan/windows/index.json", [&](const HttpRequest &, QTcpSocket *s) {
+            HttpServer::redirect(s, srv.base() + "/other/windows/index.json");   // same host and port, other project
+        });
+        srv.route("/other/windows/index.json", [&](const HttpRequest &r, QTcpSocket *s) { HttpServer::sendBody(r, s, body); });
+        QNetworkAccessManager nam;
+        FeedClient client(&nam);
+        client.setChannelRoot(QUrl(QString::fromLatin1(srv.base() + "/chan/")));
+        QSignalSpy finished(&client, &FeedClient::finished);
+        QSignalSpy failed(&client, &FeedClient::failed);
+        client.refresh();
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(failed.count(), qsizetype(1));
+        QVERIFY(client.index().apps.isEmpty());
+        QVERIFY(client.channel().overridden);
+    }
+
+    void aRedirectWithinTheChannelIsFollowed()
+    {
+        HttpServer srv;
+        auto file = [](const QString &name) {
+            QFile f(QStringLiteral(FIXTURES_DIR "/channel/windows/") + name);
+            f.open(QIODevice::ReadOnly);
+            return f.readAll();
+        };
+        const QByteArray index = file(QStringLiteral("index.json")), qt = file(QStringLiteral("icesuite-hello-qt.json")),
+                         compose = file(QStringLiteral("icesuite-hello-compose.json"));
+        srv.route("/chan/windows/index.json", [&](const HttpRequest &, QTcpSocket *s) {
+            HttpServer::redirect(s, srv.base() + "/chan/windows/index2.json");
+        });
+        srv.route("/chan/windows/index2.json", [&](const HttpRequest &r, QTcpSocket *s) { HttpServer::sendBody(r, s, index); });
+        srv.route("/chan/windows/icesuite-hello-qt.json", [&](const HttpRequest &r, QTcpSocket *s) { HttpServer::sendBody(r, s, qt); });
+        srv.route("/chan/windows/icesuite-hello-compose.json", [&](const HttpRequest &r, QTcpSocket *s) { HttpServer::sendBody(r, s, compose); });
+        QNetworkAccessManager nam;
+        FeedClient client(&nam);
+        client.setChannelRoot(QUrl(QString::fromLatin1(srv.base() + "/chan/")));
+        QSignalSpy finished(&client, &FeedClient::finished);
+        client.refresh();
+        QVERIFY(finished.wait(10000));
+        QVERIFY2(client.problems().isEmpty(), qPrintable(client.problems().join(u"\n")));
+        QCOMPARE(client.feeds().size(), qsizetype(2));
     }
 
     void aMissingIndexFailsCleanly()

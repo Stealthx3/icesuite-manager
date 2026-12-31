@@ -35,8 +35,11 @@ jobs:
         shell: pwsh
         run: |
           $env:PATH = "$env:QT_ROOT\bin;$env:PATH"
+          $env:ICESUITE_TEST_SIGNED_FILE = "$env:QT_ROOT\bin\Qt6Core.dll"   # a validly signed file from another publisher
           ctest --test-dir build -C Release --output-on-failure
-          if ($LASTEXITCODE) { throw "tests failed" }
+          $code = $LASTEXITCODE
+          Get-ChildItem build\test-results\*.txt | Get-Content   # every test's own results, passed or failed
+          if ($code) { throw "tests failed" }
       - name: Deploy
         shell: pwsh
         run: |

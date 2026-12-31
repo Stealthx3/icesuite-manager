@@ -4,7 +4,12 @@ qt_add_library(icesuite_core STATIC
     feed.h feed.cpp
     version.h version.cpp
     feedclient.h feedclient.cpp
+    downloader.h downloader.cpp
+    verifier.h verifier.cpp
 )
 target_include_directories(icesuite_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(icesuite_core PUBLIC Qt6::Core Qt6::Network)
 target_compile_definitions(icesuite_core PUBLIC ICESUITE_MANAGER_VERSION="${PROJECT_VERSION}")
+if(WIN32)
+    target_link_libraries(icesuite_core PUBLIC wintrust crypt32)
+endif()

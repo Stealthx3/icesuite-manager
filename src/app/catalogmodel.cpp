@@ -35,6 +35,14 @@ CatalogModel::CatalogModel(FeedClient *client, QObject *parent) : QAbstractListM
     });
 }
 
+QString CatalogModel::sourceNotice() const
+{
+    const Channel &c = m_client->channel();
+    if (!c.overridden) return {};
+    return tr("Using a different source for the %1 channel: %2. Apps from it can't be installed for all users.")
+        .arg(c.name, c.root.toDisplayString());
+}
+
 void CatalogModel::refresh()
 {
     beginResetModel();

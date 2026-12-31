@@ -25,11 +25,13 @@ CatalogModel::CatalogModel(FeedClient *client, QObject *parent) : QAbstractListM
     });
     connect(client, &FeedClient::finished, this, [this] {
         emit busyChanged();
+        if (m_failed) return;    // keep the reason on screen
         const int n = int(m_client->index().apps.size());
         setStatus(m_client->problems().isEmpty() ? tr("%n app(s) on the channel", nullptr, n)
                                                  : tr("%n app(s); %1", nullptr, n).arg(m_client->problems().join(u"\n")));
     });
     connect(client, &FeedClient::failed, this, [this](const QString &message) {
+        m_failed = true;
         emit busyChanged();
         setStatus(message);
     });
@@ -39,12 +41,16 @@ QString CatalogModel::sourceNotice() const
 {
     const Channel &c = m_client->channel();
     if (!c.overridden) return {};
-    return tr("Using a different source for the %1 channel: %2. Apps from it can't be installed for all users.")
+    if (c.root.isEmpty())
+        return tr("The source given for the %1 channel can't be used: it must be an https address.").arg(c.name);
+    return tr("Using a different source for the %1 channel: %2\nAnything you install from it runs as you, and can do "
+              "whatever you can. Only continue if you trust whoever runs it. Nothing from it can be installed for all users.")
         .arg(c.name, c.root.toDisplayString());
 }
 
 void CatalogModel::refresh()
 {
+    m_failed = false;
     beginResetModel();
     m_client->refresh();
     endResetModel();

@@ -15,6 +15,7 @@ ApplicationWindow {
             anchors.fill: parent
             anchors.leftMargin: 12
             Label {
+                textFormat: Text.PlainText
                 text: catalog.channel ? qsTr("IceSuite apps (%1 channel)").arg(catalog.channel) : qsTr("IceSuite apps")
                 font.bold: true
                 Layout.fillWidth: true
@@ -37,7 +38,7 @@ ApplicationWindow {
             visible: catalog.sourceNotice.length > 0
             Layout.fillWidth: true
             background: Rectangle { color: "#fff4ce"; border.color: "#c19c00"; radius: 4 }
-            Label { width: parent.width; text: catalog.sourceNotice; wrapMode: Text.Wrap; color: "#3b2f00" }
+            Label { textFormat: Text.PlainText; width: parent.width; text: catalog.sourceNotice; wrapMode: Text.Wrap; color: "#3b2f00" }
         }
 
         ListView {
@@ -58,11 +59,12 @@ ApplicationWindow {
                 ColumnLayout {
                     anchors.fill: parent
                     RowLayout {
-                        Label { text: name; font.bold: true; Layout.fillWidth: true }
-                        Label { text: version }
+                        Label { textFormat: Text.PlainText; text: name; font.bold: true; Layout.fillWidth: true }
+                        Label { textFormat: Text.PlainText; text: version }
                     }
-                    Label { text: summary; visible: summary.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Label { textFormat: Text.PlainText; text: summary; visible: summary.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true }
                     Label {
+                        textFormat: Text.PlainText
                         text: note.length > 0 ? note : (installable ? qsTr("Ready to install (P1)") : qsTr("Listed; the feed doesn't yet say how to install it"))
                         opacity: 0.7
                         wrapMode: Text.Wrap
@@ -73,6 +75,7 @@ ApplicationWindow {
         }
 
         Label {
+            textFormat: Text.PlainText
             objectName: "status"
             text: catalog.status
             wrapMode: Text.Wrap

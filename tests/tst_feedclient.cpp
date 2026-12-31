@@ -86,6 +86,19 @@ private slots:
         QVERIFY(client.problems().join(u' ').contains(u"can't be trusted"));
     }
 
+    void aRefusedSourceLoadsNothing()
+    {
+        QNetworkAccessManager nam;
+        FeedClient client(&nam);
+        client.setChannelRoot(QUrl(QStringLiteral("http://example.invalid/")));
+        QSignalSpy finished(&client, &FeedClient::finished);
+        QSignalSpy failed(&client, &FeedClient::failed);
+        client.refresh();
+        QVERIFY(finished.wait(5000));
+        QCOMPARE(failed.count(), qsizetype(1));
+        QVERIFY(client.index().apps.isEmpty());
+    }
+
     void anIndexRedirectedOffTheChannelIsRefused()
     {
         HttpServer srv;

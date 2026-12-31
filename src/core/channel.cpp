@@ -1,5 +1,7 @@
 #include "channel.h"
 
+#include <QDir>
+
 namespace icesuite {
 
 Channel testChannel()
@@ -8,16 +10,34 @@ Channel testChannel()
     c.name = QStringLiteral("test");
     const QByteArray env = qgetenv("ICESUITE_MANAGER_CHANNEL_URL");
     c.root = QUrl(QStringLiteral("https://stealthx3.github.io/icesuite-test/"));
-    if (!env.isEmpty()) overrideRoot(c, QUrl(QString::fromUtf8(env)));
+    if (!env.isEmpty()) overrideRoot(c, sourceFromText(QString::fromUtf8(env)));
     c.publisher = QString();  // pinned here when SignPath's certificate exists
     return c;
 }
 
-void overrideRoot(Channel &channel, const QUrl &root)
+QUrl sourceFromText(const QString &text)
 {
+    if (QDir::isAbsolutePath(text)) return QUrl::fromLocalFile(QDir::fromNativeSeparators(text));
+    return QUrl(text, QUrl::StrictMode);
+}
+
+bool isAcceptableRoot(const QUrl &root)
+{
+    if (!root.isValid() || !root.userInfo().isEmpty() || root.hasQuery() || root.hasFragment()) return false;
+    const QString host = root.host().toLower();
+    if (root.scheme() == u"https") return !host.isEmpty();
+    if (root.scheme() == u"file") return host.isEmpty() && !root.path().startsWith(u"//");   // a host is a network share
+    return root.scheme() == u"http" && (host == u"127.0.0.1" || host == u"::1" || host == u"localhost");
+}
+
+bool overrideRoot(Channel &channel, const QUrl &root)
+{
+    channel.overridden = true;
+    channel.root = QUrl();
+    if (!isAcceptableRoot(root)) return false;
     channel.root = root;
     if (!channel.root.path().endsWith(u'/')) channel.root.setPath(channel.root.path() + u'/');
-    channel.overridden = true;
+    return true;
 }
 
 namespace {

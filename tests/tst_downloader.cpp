@@ -1,6 +1,7 @@
 // The downloader against a local server: allowed hosts and redirects, size limits, resume, and that nothing but a
 // complete file ever gets its final name.
 #include "downloader.h"
+#include "feed.h"
 #include "httpserver.h"
 
 #include <QDir>
@@ -33,7 +34,7 @@ Run download(QNetworkAccessManager &nam, const DownloadPolicy &policy, const QUr
     Downloader d(&nam, policy);
     QSignalSpy ok(&d, &Downloader::finished), bad(&d, &Downloader::failed);
     d.start(url, size, dir, QStringLiteral("installer.exe"));
-    QTest::qWaitFor([&] { return !ok.isEmpty() || !bad.isEmpty(); }, 15000);
+    (void)QTest::qWaitFor([&] { return !ok.isEmpty() || !bad.isEmpty(); }, 15000);
     Run r;
     if (!ok.isEmpty()) r.path = ok.first().first().toString();
     if (!bad.isEmpty()) r.error = bad.first().first().toString();
@@ -153,6 +154,42 @@ private slots:
         QFile f(r.path);
         QVERIFY(f.open(QIODevice::ReadOnly));
         QCOMPARE(f.readAll(), body);
+    }
+
+    void onlyA200Or206IsTheFile_data()
+    {
+        QTest::addColumn<QByteArray>("status");
+        for (const char *s : {"300 Multiple Choices", "203 Non-Authoritative Information", "206 Partial Content", "404 Not Found"})
+            QTest::newRow(s) << QByteArray(s);
+    }
+    void onlyA200Or206IsTheFile()
+    {
+        QFETCH(QByteArray, status);
+        HttpServer srv;
+        const QByteArray body = payload(1000);
+        srv.route("/a.exe", [&](const HttpRequest &, QTcpSocket *s) {   // the right bytes, under the wrong answer
+            s->write("HTTP/1.1 " + status + "\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n" + body);
+            s->disconnectFromHost();
+        });
+        QTemporaryDir dir;
+        QNetworkAccessManager nam;
+        const Run r = download(nam, loopback(), QUrl(QString::fromLatin1(srv.base() + "/a.exe")), body.size(), dir.path());
+        QVERIFY(!r.error.isEmpty());
+        QVERIFY(!QFile::exists(dir.filePath(QStringLiteral("installer.exe"))));
+    }
+
+    void asksForTheFileItselfAndRefusesAnAbsurdSize()
+    {
+        HttpServer srv;
+        const QByteArray body = payload(1000);
+        srv.route("/a.exe", [&](const HttpRequest &r, QTcpSocket *s) { HttpServer::sendBody(r, s, body); });
+        QTemporaryDir dir;
+        QNetworkAccessManager nam;
+        const QUrl url(QString::fromLatin1(srv.base() + "/a.exe"));
+        QVERIFY(download(nam, loopback(), url, body.size(), dir.path()).error.isEmpty());
+        QCOMPARE(srv.requests.last().headers.value("accept-encoding"), QByteArray("identity"));
+        QVERIFY(download(nam, loopback(), url, kMaxInstallerBytes + 1, dir.path()).error.contains(u"over the limit"));
+        QCOMPARE(srv.requests.size(), qsizetype(1));
     }
 
     void refusesUnsafeNames()

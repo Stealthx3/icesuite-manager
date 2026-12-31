@@ -7,6 +7,9 @@
 #include <QJsonParseError>
 #include <QRegularExpression>
 
+#include <cmath>
+#include <functional>
+
 namespace icesuite {
 
 QString scopeName(Scope s)
@@ -74,13 +77,15 @@ bool dateTime(const QJsonObject &o, const char *key, QDateTime &out, QStringList
     return true;
 }
 
-bool safeArgList(const QJsonValue &v, QStringList &out)
+// Every argument must be on its allow-list, and none may repeat.
+bool argList(const QJsonValue &v, QStringList &out, const std::function<bool(const QString &)> &allowed)
 {
+    if (!v.isArray()) return false;
     QStringList args;
-    if (!v.isArray() || v.toArray().size() > kMaxArgs) return false;
     for (const QJsonValue &x : v.toArray()) {
-        if (!x.isString() || !isSafeInstallerArg(x.toString())) return false;
-        args << x.toString();
+        const QString arg = x.toString();
+        if (!x.isString() || !allowed(arg) || args.contains(arg)) return false;
+        args << arg;
     }
     out = args;
     return true;
@@ -101,25 +106,29 @@ bool parseInstaller(const QJsonObject &o, Installer &in, QStringList &why)
         if (hexRe().match(sha).hasMatch()) in.sha256 = QByteArray::fromHex(sha.toLatin1());
         else { why << QStringLiteral("'sha256' is not 64 lowercase hex digits"); ok = false; }
     } else ok = false;
-    const QJsonValue size = o.value(u"size");
-    if (!size.isDouble() || size.toDouble() < 1 || size.toDouble() != double(qint64(size.toDouble()))) {
-        why << QStringLiteral("'size' is not a positive integer"); ok = false;
-    } else in.size = qint64(size.toDouble());
+    // the range is checked before the conversion: casting a double outside qint64's range is undefined
+    const double size = o.value(u"size").toDouble(-1);
+    if (!(size >= 1 && size <= double(kMaxInstallerBytes)) || std::floor(size) != size) {
+        why << QStringLiteral("'size' is not a whole number from 1 to %1").arg(kMaxInstallerBytes); ok = false;
+    } else in.size = qint64(size);
 
     // Proposed fields: optional; a malformed one makes the installer non-installable, never the feed unusable.
-    if (o.contains(u"silentArgs") && !safeArgList(o.value(u"silentArgs"), in.silentArgs)) {
-        why << QStringLiteral("'silentArgs' is not a list of safe arguments (ignored)"); in.silentArgs.clear();
+    const bool isExe = in.type == u"exe";
+    if (o.contains(u"silentArgs")
+        && !argList(o.value(u"silentArgs"), in.silentArgs, [&](const QString &a) { return isExe && isAllowedSilentArg(a); })) {
+        why << QStringLiteral("'silentArgs' holds something other than the allowed switches (ignored)");
     }
     if (o.contains(u"scopes")) {
         const QJsonValue sv = o.value(u"scopes");
         const QJsonObject so = sv.toObject();
         bool good = sv.isObject();
         for (auto it = so.begin(); good && it != so.end(); ++it) {
-            QStringList args;
-            if (!safeArgList(it.value(), args)) { good = false; break; }
-            if (it.key() == u"user") in.scopes.insert(Scope::User, args);
-            else if (it.key() == u"machine") in.scopes.insert(Scope::Machine, args);
             // an unknown scope name is skipped: a newer feed may add one this manager can't offer
+            if (it.key() != u"user" && it.key() != u"machine") continue;
+            const Scope scope = it.key() == u"user" ? Scope::User : Scope::Machine;
+            QStringList args;
+            if (!argList(it.value(), args, [&](const QString &a) { return isExe && isAllowedScopeArg(scope, a); })) { good = false; break; }
+            in.scopes.insert(scope, args);
         }
         if (!good) { why << QStringLiteral("'scopes' is malformed (ignored)"); in.scopes.clear(); }
     }
@@ -292,13 +301,17 @@ qsizetype selectRelease(const AppFeed &feed, const QString &managerVersion, cons
     return best;
 }
 
-bool isSafeInstallerArg(const QString &arg)
+bool isAllowedSilentArg(const QString &arg)
 {
-    if (arg.size() < 2 || arg.size() > kMaxArgLength) return false;
-    if (arg.front() != u'/' && arg.front() != u'-') return false;
-    for (const QChar c : arg)
-        if (c.unicode() < 0x20 || c.unicode() == 0x7f || c == u'"' || c.category() == QChar::Other_Control) return false;
-    return true;
+    // Inno Setup's switches for a quiet install
+    static const QStringList allowed{QStringLiteral("/VERYSILENT"), QStringLiteral("/SUPPRESSMSGBOXES"),
+                                     QStringLiteral("/NORESTART"), QStringLiteral("/NOCANCEL"), QStringLiteral("/SP-")};
+    return allowed.contains(arg);
+}
+
+bool isAllowedScopeArg(Scope scope, const QString &arg)
+{
+    return arg == (scope == Scope::User ? QStringLiteral("/CURRENTUSER") : QStringLiteral("/ALLUSERS"));
 }
 
 bool unsignedAllowed(const Channel &channel, const Release &release)

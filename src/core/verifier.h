@@ -1,10 +1,15 @@
 #pragma once
 // Verifies a downloaded installer before anything runs it (binding plan: "one check before anything runs").
 //
-// VerifiedFile opens the file once, with read sharing only, and keeps it open: while it lives, nobody can write,
-// replace, rename or delete the file, so the bytes that were checked are the bytes the installer runner starts
-// (the runner starts the installer while it still holds the VerifiedFile). Size, SHA-256 and the Authenticode
-// signature are all read through that one handle.
+// VerifiedFile opens the file once, with read sharing only, and reads size, SHA-256 and signature through that one
+// handle. While it is held, nobody can newly open the file for writing or deleting it. That is less than "the file
+// can't change", and nothing may rely on more:
+//   - the handle holds the file, not its path: a folder link on the way can be pointed at another file (tested);
+//   - a process that mapped the file for writing earlier: Windows Server 2025 on NTFS refuses to open such a file here
+//     (tested), but that isn't documented, and other file systems may allow it and let the bytes change.
+// So the check is only as good as the folder the file is in. The installer runner must copy it into a fresh folder
+// only it (or, for all users, only administrators) can write, check that copy, and start it by the path the handle
+// itself reports (P1b).
 
 #include "channel.h"
 #include "feed.h"
@@ -17,9 +22,9 @@
 namespace icesuite {
 
 enum class SignatureState {
-    Unsigned,      // no signature at all (or a format that can't carry one, such as .zip)
-    Valid,         // a signature that chains to a trusted root, intact, not revoked
-    Invalid,       // a signature that is there but fails: tampered, untrusted root, expired, revoked …
+    Unsigned,      // a well-formed program with no signature, by Windows' answer and our own reading of the file
+    Valid,         // a signature that chains to a trusted root and is intact, with no data appended after it
+    Invalid,       // anything else: tampered, untrusted, malformed, or not a program and not signed (.zip, unsigned .msi)
     Unsupported,   // this platform can't check Authenticode (non-Windows builds): never accepted
 };
 
@@ -56,9 +61,11 @@ struct Verdict {
     SignatureInfo signature;
 };
 
-// The rules: size and SHA-256 must match the feed; any signature must be valid and by the channel's pinned
+// The rules, for an install in `scope`: size and SHA-256 must match the feed; any signature must be valid and by the channel's pinned
 // publisher; an unsigned file passes only when the configured channel allows unsigned builds and the release says
 // it is unsigned. A file signed by anyone else, or with a broken signature, is refused even on the test channel.
-Verdict verify(const VerifiedFile &file, const Installer &installer, const Release &release, const Channel &channel);
+// For all users (Scope::Machine) it also refuses everything from an overridden source, and every unsigned file on
+// every channel until feeds are signed.
+Verdict verify(const VerifiedFile &file, const Installer &installer, const Release &release, const Channel &channel, Scope scope);
 
 } // namespace icesuite

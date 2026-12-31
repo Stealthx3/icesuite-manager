@@ -19,6 +19,7 @@
 namespace icesuite {
 
 inline constexpr int kFeedVersion = 1;   // the newest app feed version this manager understands
+inline constexpr qint64 kMaxInstallerBytes = qint64(2) * 1024 * 1024 * 1024;  // GitHub's own limit for a release file
 inline constexpr int kIndexVersion = 1;  // the newest index version this manager understands
 
 enum class Scope { User, Machine };
@@ -100,11 +101,10 @@ Parsed<AppFeed> parseAppFeed(const QByteArray &json);
 // `root`, the configured channel's site root.
 Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &indexUrl, const QUrl &root);
 
-// Installer arguments from a feed (silentArgs, scope arguments): each starts with '/' or '-', has no control
-// characters or quotes, and is at most kMaxArgLength long; at most kMaxArgs per list.
-inline constexpr int kMaxArgLength = 128;
-inline constexpr int kMaxArgs = 16;
-bool isSafeInstallerArg(const QString &arg);
+// The only arguments a feed may pass to an installer: exact switches, none that takes a value, so a feed can't name a
+// folder, a log file or a settings file (/DIR=, /LOG=, /LOADINF= …). Only .exe installers take any.
+bool isAllowedSilentArg(const QString &arg);
+bool isAllowedScopeArg(Scope scope, const QString &arg);   // "/CURRENTUSER" for user, "/ALLUSERS" for machine
 
 // The release the manager should offer: the newest whose minManagerVersion this manager meets and which has an
 // installer for `arch` (or a neutral one). Returns -1 when none fits.

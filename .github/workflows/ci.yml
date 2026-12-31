@@ -21,7 +21,7 @@ jobs:
       - name: Qt
         shell: pwsh
         run: |
-          python -m pip install --quiet aqtinstall
+          python -m pip install --quiet aqtinstall==3.3.0
           python -m aqt install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -O C:\Qt
           "QT_ROOT=C:\Qt\$env:QT_VERSION\msvc2022_64" >> $env:GITHUB_ENV
       - name: Configure and build
@@ -36,10 +36,13 @@ jobs:
         run: |
           $env:PATH = "$env:QT_ROOT\bin;$env:PATH"
           $env:ICESUITE_TEST_SIGNED_FILE = "$env:QT_ROOT\bin\Qt6Core.dll"   # a validly signed file from another publisher
-          ctest --test-dir build -C Release --output-on-failure
+          $env:ICESUITE_TEST_MAY_CHANGE_TRUST = "1"   # this runner is thrown away: a test may edit its certificate lists
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
           $code = $LASTEXITCODE
           Get-ChildItem build\test-results\*.txt | Get-Content   # every test's own results, passed or failed
           if ($code) { throw "tests failed" }
+          $skipped = Select-String -Path build\test-results\*.txt -Pattern "^SKIP"
+          if ($skipped) { throw "tests were skipped: $($skipped.Line -join '; ')" }
       - name: Deploy
         shell: pwsh
         run: |

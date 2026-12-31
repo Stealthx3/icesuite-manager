@@ -23,3 +23,5 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   offered. It only reads.
 - P1b.2: the core can install one app for one user, check the result and sort out an install that a crash interrupted. The
   manager adds every safety switch itself. Nothing in the window uses it yet.
+  After the second security read: an installer the manager may not look at counts as still running, interrupted installs are
+  sorted out side by side, and the banner for a different source no longer shows a folder's path.

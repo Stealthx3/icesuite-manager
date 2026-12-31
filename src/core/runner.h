@@ -24,7 +24,7 @@ enum class Refusal {
     CantReadInstalled,   // Windows' list of installed apps couldn't be read
     InstalledForAll,     // it is there for all users already
     AppIsOpen,           // detail: which programs
-    CantTellIfOpen,      // Windows couldn't say whether it is open
+    CantTellIfOpen,      // Windows couldn't say whether it is open: ask the person (personSaysClosed)
     Older,               // older than what is installed, or that can't be told
     FolderFailed,        // the private folder, or the copy into it
     CheckFailed,         // detail: why the file was refused
@@ -74,6 +74,7 @@ private:
     QString m_app, m_version, m_program;
     QStringList m_arguments;
     Inventory m_before;
+    bool m_personSaysClosed = false;
     std::unique_ptr<Hold> m_lock;
     RunFolder m_folder;
     std::unique_ptr<VerifiedFile> m_file;
@@ -106,6 +107,16 @@ Result judge(const Inventory &before, const Inventory &after, const QString &ver
 std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequest &request);
 // `stillRunning` is called once if the installer takes longer than System::patienceMs(). It is never ended.
 std::variant<Outcome, Refused> run(System &system, PreparedInstall &&install, const std::function<void()> &stillRunning = {});
-std::vector<Outcome> recover(System &system, const std::function<void(const QString &app)> &stillRunning = {});
+
+struct Recovery {
+    std::vector<Outcome> outcomes;
+    // Apps whose record can't be sorted out now: it can't be opened or read, or Windows can't say whether the installer still
+    // runs. Until that changes they can't be installed; restarting the PC settles most of it. Say so, by name.
+    QStringList unresolved;
+};
+// Ends only when every installer it waits for has ended, which may be never: on a worker thread, with `settled` telling the
+// window about each app as soon as it is known. Finished ones come first; one that hangs holds up no other.
+Recovery recover(System &system, const std::function<void(const Outcome &)> &settled = {},
+                 const std::function<void(const QString &app)> &stillRunning = {});
 
 } // namespace icesuite

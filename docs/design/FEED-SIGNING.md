@@ -1,7 +1,7 @@
 # Proposal: sign the channel's app list
 
-Status: **proposed to icesuite-release through the coordinating session, 31 Dec 2026.** No key exists, and none is
-created by this proposal. The keys are the owner's.
+Status: **agreed as a design by the coordinating session on 31 Dec 2026, waiting for the owner** (sign-off row 2n), because
+it changes P3 and the keys are theirs. No key exists, and none is created by this proposal.
 
 **The problem.** The manager trusts a file because its checksum is in the feed, and trusts the feed because it came from
 our GitHub Pages address. Whoever can change that site can offer any unsigned program. SignPath doesn't close this by
@@ -30,9 +30,6 @@ OpenPGP library inside the manager.
 | Stable channel | The stable environment, released only after the owner's review | At each promotion |
 | One spare per channel | Offline, never on GitHub | Only if the first is lost or stolen |
 
-The manager carries both public keys of its channel, so switching to the spare needs no update first. A manager update
-then drops the old key.
-
 **What it protects, and what it doesn't**
 
 - Protects against: a changed Pages site, a swapped release file, an old list replayed, updates held back.
@@ -45,9 +42,77 @@ then drops the old key.
 release (SignPath requires both to be set), and pins the certificate's issuer with its subject. To ask SignPath: is the
 certificate shared between projects? If so, another project's misuse could get ours withdrawn too.
 
-**The cost: `expires` needs a routine.** With 30 days, the publisher must re-sign at least monthly even when nothing is
-published. A weekly scheduled run does it, but GitHub stops scheduled runs in a public repository after 60 days without
-activity. The manager should therefore warn first, and refuse new installs only after the date.
+## How long a list stays current
 
-**Order:** the owner agrees; icesuite-release adds the fields and the signing step, tested with throwaway keys; the owner
-makes the keys in the stable-key sitting; the manager requires the signature from its next version.
+The date stops someone from hiding updates by serving an old list for ever. But stable's key is released only after the
+owner's review, so a weekly renewal would need the owner every week. Two ways out:
+
+- **A long date.** Stable lists last 180 days, and any real release renews them. One key, one file, nothing to run.
+  Someone who controls the site could hide updates for up to 180 days. If nothing is released for that long, the owner
+  must renew by hand.
+- **Two roles, as TUF does.** The reviewed key signs the content. A second, weaker key signs only "this list is still
+  current", every week by itself. Updates could be hidden for days, not months, and stealing the weaker key gains an
+  attacker nothing but that. The price is a second key and file per channel, and a weekly job that can stop everyone from
+  installing when it breaks. GitHub also switches scheduled jobs off after 60 days without activity in a public repository.
+
+**Recommended: the long date.** Hiding updates needs control of our site, and the weekly job is the likelier thing to fail
+in a project this size. The manager makes up for some of it: from 60 days on it shows the list's date. Two roles can be
+added later without changing the list itself.
+
+Test lists last 30 days, and the publisher renews them by itself.
+
+## The sequence number
+
+- **Who gives it:** the publisher adds one to the number in the list it replaces. Its existing guard against two
+  publishes at once keeps numbers unique.
+- **Where it is kept:** the manager stores the highest number seen, per channel, in the user's own settings. A program
+  running as that user could change it, but such a program can already do more than that. The later helper for all-user
+  installs keeps its own, where only administrators can write.
+- **A new install** has seen none. Each manager version has a lowest acceptable number built in, from the day it was
+  made, so a new install can't be given a list older than itself.
+- **The same number with different content** is refused.
+- **Undoing a publish** means a new, higher number with the old content, never a lower number. People who already
+  installed the bad version keep it, because the manager doesn't downgrade by itself. They need a fixed, higher version.
+
+## When the PC's clock is wrong
+
+An expired list and a clock that runs ahead look the same, so the manager looks for signs and says what it found:
+
+- The clock is wrong for certain if it shows a time before this manager was built, or before the list was signed (with a
+  day's margin).
+- If the list looks expired, the manager compares the clock with the time our web server gave in its answer. If they
+  differ by more than a day: "Your PC's date looks wrong (it says 3 March 2031). Correct it and try again."
+- Otherwise: "This app list ran out on 3 March. Updates may be delayed. If your PC's date is wrong, correct it first."
+
+The server's time only chooses the message. It never makes an expired list acceptable. A badly wrong clock usually breaks
+the secure connection before any of this, so that error gets the same hint.
+
+## A lost or stolen key
+
+Each manager version carries two public keys per channel, main and spare. **The first valid list signed by the spare
+retires the main key for good:** the manager remembers it and from then on refuses the old key, whatever the number. That
+needs no manager update and no extra file. Numbers are counted per key, so a thief who signed an enormous number can't
+lock out the real list.
+
+Afterwards the spare is the main key. The owner makes a new spare, and the next manager version carries that pair.
+
+**What this can't do:** a thief who has the main key **and** controls our site can simply never show the spare's list. A
+manager that hasn't seen one keeps trusting the old key. Either alone isn't enough: with only the key they can't publish,
+and with only the site they can't sign. If both keys are lost, people must download a new manager by hand.
+
+## What the signature doesn't cover
+
+Only Windows. Nobody should read "the feeds are signed" as more than that:
+
+| | How it is protected |
+| --- | --- |
+| Windows app list, feeds, installers | **This signature**, through the chain of checksums |
+| Icons and release notes shown for Windows apps | Not covered. They only change what is shown, but the manager must treat them as untrusted |
+| Flatpak, APT | The channel's OpenPGP key, as today |
+| F-Droid | Its own signing key, as today |
+| Jellyfin plug-ins | **Not signed.** The list carries checksums only |
+| Container images | Their digests; not part of this site |
+
+**Order:** the owner agrees (row 2n); icesuite-release adds the fields and the signing step; the owner makes the keys in the
+stable-key sitting; the manager requires the signature from its next version. The manager's checking code may be written
+earlier, against keys made inside a test run and never stored.

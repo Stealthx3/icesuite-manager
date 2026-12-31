@@ -1,8 +1,8 @@
 # Design: installing for all users
 
-Status: **proposed, 31 Dec 2026.** Nothing is coded.
+Status: **agreed by the coordinating session on 31 Dec 2026** (the owner may overrule): P1b doesn't build it. Nothing is coded.
 
-## Recommendation first: don't build it in P1b
+## Not in P1b, and why
 
 Nothing may use it yet: unsigned files are refused for all users, and no publisher is pinned. It also can't be made
 safe yet, because of the manager itself:

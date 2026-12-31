@@ -43,6 +43,8 @@ ctest --test-dir build -C Release --output-on-failure
 
 - [Plan](docs/PLAN.md) and [decision & action log](docs/DECISIONS.md)
 - [Feed fields proposal](docs/FEED-PROPOSAL.md)
+- Design pages: [installer runner](docs/design/RUNNER.md), [all-user installs](docs/design/ELEVATED-INSTALL.md),
+  [withdrawn certificates](docs/design/REVOCATION.md), [feed signing](docs/design/FEED-SIGNING.md)
 - [Usage plan](docs/USAGE-PLAN.md) and the [standards this repository follows](docs/standards/)
 - [Changelog](docs/CHANGELOG.md)
 

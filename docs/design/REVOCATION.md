@@ -1,6 +1,6 @@
 # When Windows can't check whether a signing certificate was withdrawn
 
-Status: **proposed, 31 Dec 2026.** Nothing is coded.
+Status: **agreed by the coordinating session on 31 Dec 2026** (the owner may overrule). Nothing is coded.
 
 A signing certificate can be withdrawn (revoked) after a theft or misuse. Checking needs the internet, unless Windows
 still holds a recent answer. The question is what the manager does when there is no answer.
@@ -45,7 +45,7 @@ lists seen in the measurement ran for 8 days and for 3 months. Answers are signe
 | **Warn and allow** | Can go on, after a question few can judge | Weak: people click through |
 | **Allow if a recent answer is held** | Notices nothing | As good as the answer's age, set by the authority. Needs no record of our own, which a program running as the user could fake |
 
-## Recommendation
+## The rules
 
 | | Install for me | Install for all users | Automatic update |
 | --- | --- | --- | --- |
@@ -53,11 +53,12 @@ lists seen in the measurement ran for 8 days and for 3 months. Answers are signe
 | Answer held and still in date | Allow | Allow | Allow |
 | **No answer** | **Warn; the safe choice is preselected** | **Refuse** | **Wait and try again later** |
 
-- Warning is acceptable for "install for me" only once feeds are signed: then the feed's signature already vouches for the
-  exact file, and revocation is a second line. Nothing signed can be installed before that anyway, because no publisher
-  is pinned.
+- **The warning stays switched off in code until feeds are signed.** Until then, no answer means refuse for everyone, so the
+  warning can't be reached by accident. Once feeds are signed, the feed's signature already vouches for the exact file and
+  revocation is a second line.
 - For all users, use the computer's certificate lists, not the user's, so a root certificate added by the user counts
   for nothing.
 - Wait at most 10 seconds for an answer in total. Windows' default is up to 15 seconds per address.
-- Wording: "Windows couldn't check whether this publisher's certificate has been withdrawn. This usually means the
-  network blocks the check. Try again on another network."
+- The warning says what to do, not what a certificate is: "The safety check for this app couldn't be completed. This
+  network may be blocking it. Try again on another network, or later." The preselected button is **Not now**; the other
+  is **Install anyway**.

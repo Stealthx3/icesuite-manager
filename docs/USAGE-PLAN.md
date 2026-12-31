@@ -20,6 +20,7 @@ None defined yet; general-purpose agents get the model and effort from the table
 | Tool | Path | Scope | Replaces |
 |---|---|---|---|
 | --list-and-exit | src/app/main.cpp | project | watching the window to check the catalog loaded |
+| ci-results.sh | scripts/ci-results.sh | project | reading whole CI logs for the test results |
 | icesuite (devkit 1.3.2) | ../icesuite-devkit | shared | PII scan, repo check, lab |
 Candidates to watch: a PowerShell gate script for P1 (install, update, uninstall per scope, with evidence output).
 

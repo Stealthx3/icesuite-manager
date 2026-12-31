@@ -188,11 +188,16 @@ class TstRunner : public QObject
         return m_dir.filePath(QStringLiteral("%1-%2").arg(QLatin1String(QTest::currentTestFunction())).arg(qHash(tag, 0), 0, 16));
     }
     static QString installer(const char *name) { return QDir(qEnvironmentVariable("ICESUITE_TEST_INSTALLERS")).filePath(QString::fromLatin1(name)); }
-    static void uninstall(const QString &app)
+    void uninstall(const QString &app)
     {
-        for (const InstalledApp &a : findInstalled(app).entries)
-            QProcess::execute(QDir(a.location).filePath(QStringLiteral("unins000.exe")), {QStringLiteral("/VERYSILENT"), QStringLiteral("/NORESTART")});
-        QTRY_VERIFY_WITH_TIMEOUT(findInstalled(app).entries.isEmpty(), 10000);
+        const QString log = QDir::toNativeSeparators(m_dir.filePath(QStringLiteral("uninstall.txt")));
+        for (const InstalledApp &a : findInstalled(app).entries) {
+            const int code = QProcess::execute(QDir(a.location).filePath(QStringLiteral("unins000.exe")),
+                                               {QStringLiteral("/VERYSILENT"), QStringLiteral("/SUPPRESSMSGBOXES"), QStringLiteral("/NORESTART"), QStringLiteral("/LOG=") + log});
+            if (code != 0) qWarning("the uninstaller answered %d; its log:\n%s", code, QFile::exists(log) ? readFile(log).constData() : "(none)");
+        }
+        if (!QTest::qWaitFor([&] { return findInstalled(app).entries.isEmpty(); }, 10000))
+            qFatal("still listed; the uninstaller's log:\n%s", QFile::exists(log) ? readFile(log).constData() : "(none)");
     }
 
 private slots:

@@ -74,6 +74,12 @@ Test lists last 30 days, and the publisher renews them by itself.
 - **Undoing a publish** means a new, higher number with the old content, never a lower number. People who already
   installed the bad version keep it, because the manager doesn't downgrade by itself. They need a fixed, higher version.
 
+## While a new list is being published
+
+The list and its `.sig` are two files, so for a moment someone can get one new and one old. If the signature doesn't match,
+the manager fetches both once more before it reports a bad signature. The same goes for a feed that doesn't match its
+checksum in the list.
+
 ## When the PC's clock is wrong
 
 An expired list and a clock that runs ahead look the same, so the manager looks for signs and says what it found:

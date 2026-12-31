@@ -29,9 +29,14 @@ list, checks its signature with its own built-in key, and takes the checksum, pu
 2. Open the source without following links, and refuse it if it is one. Copy it to a new file; never overwrite.
 3. Open the copy the way `VerifiedFile` does and run the full check on it. The source no longer matters.
 4. Ask the handle for its real path, and refuse it unless it is inside the new folder.
-5. Start exactly that path, with the system folder as working folder and a clean environment whose TEMP is inside the
-   private folder. The folder holds nothing else, so no `.dll` can be waiting beside the installer.
-6. Hold the file open until the installer ends, then delete the folder. A leftover is removed at the next run.
+5. Start exactly that path, with the system folder as working folder. The installer's own folder holds nothing else, so no
+   `.dll` can be waiting beside it. Inno Setup unpacks a second program and runs that, so it gets a separate, equally
+   protected TEMP folder next to it, and a clean environment.
+6. Hold the file open until the installer ends, then delete both folders. A leftover is removed at the next run, unless its
+   installer still runs.
+7. **Refuse a downgrade itself.** Any program on the PC can hand the helper an old, properly signed version with a known
+   hole. So it compares the installed version, the signed list and the file's own version, and never takes "the person
+   asked for it" from the manager.
 
 **To prove on Windows:** a normal user can't write to, rename or replace anything in the folder at any step; a link as
 source is refused; a planted `.dll` in the download folder isn't loaded; where Inno Setup unpacks its own temporary

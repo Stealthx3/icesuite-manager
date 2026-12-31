@@ -1,54 +1,52 @@
+# A measurement, never merged: a scheduled task with limited rights on GitHub's runner, and installers started from it.
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
-"Inno Setup $((Get-Item $iscc).VersionInfo.ProductVersion)"
-"EnableLUA: $((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA); elevated: $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators'))"
-New-Item -ItemType Directory -Force out, src | Out-Null; Copy-Item C:\Windows\System32\where.exe src\app.exe
-function Build($name, $version, $priv, $over) {
+$w = "C:\probe"; New-Item -ItemType Directory -Force $w | Out-Null; Copy-Item C:\Windows\System32\where.exe $w\app.exe
+function Build($name, $priv, $over) {
 @"
 [Setup]
-AppId=IceSuite.probe-$priv
-AppName=Probe $priv
-AppVersion=$version
-DefaultDirName={autopf}\IceSuiteProbe-$priv
+AppId=IceSuite.probe-$name
+AppName=Probe $name
+AppVersion=1.0.0
+DefaultDirName={autopf}\IceSuiteProbe-$name
 PrivilegesRequired=$priv
 $over
-OutputDir=$PWD\out
+OutputDir=$w
 OutputBaseFilename=$name
-Uninstallable=yes
 [Files]
-Source: "$PWD\src\app.exe"; DestDir: "{app}"
-"@ | Set-Content "$name.iss"
-  & $iscc /Qp "$name.iss"; if ($LASTEXITCODE) { throw "iscc $name" }
+Source: "$w\app.exe"; DestDir: "{app}"
+"@ | Set-Content "$w\$name.iss"; & $iscc /Qp "$w\$name.iss" | Out-Null }
+Build good lowest "PrivilegesRequiredOverridesAllowed=commandline"
+Build wantsadmin admin ""
+Build adminover admin "PrivilegesRequiredOverridesAllowed=commandline"
+@'
+$ErrorActionPreference = "Continue"
+Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class T { [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr t, int c, out int v, int n, out int r);
+ public static int Get(int c) { int v, r; return GetTokenInformation(System.Security.Principal.WindowsIdentity.GetCurrent().Token, c, out v, 4, out r) ? v : -1; } }
+"@
+"elevation type $([T]::Get(18)) (1 default, 2 full, 3 limited), elevated $([T]::Get(20)), session $((Get-Process -Id $PID).SessionId)"
+whoami /groups | Select-String "S-1-5-32-544|Mandatory Label"
+try { New-Item C:\Windows\limited-test.txt -ErrorAction Stop | Out-Null; "CAN write to C:\Windows" } catch { "can't write to C:\Windows" }
+function Entry($n) { foreach ($h in "HKCU:\Software", "HKLM:\Software", "HKLM:\Software\WOW6432Node") { if (Test-Path "$h\Microsoft\Windows\CurrentVersion\Uninstall\IceSuite.probe-${n}_is1") { "   listed in $h" } } }
+foreach ($n in "good", "adminover", "wantsadmin") {
+  $i = [Diagnostics.ProcessStartInfo]::new("C:\probe\$n.exe", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /RESTARTEXITCODE=3010 /NOCLOSEAPPLICATIONS"); $i.UseShellExecute = $false
+  try { $p = [Diagnostics.Process]::Start($i) } catch { "$n : did not start: $($_.Exception.InnerException.Message)"; continue }
+  if ($p.WaitForExit(40000)) { "$n : exit $($p.ExitCode)" } else { "$n : still running after 40 s; consent: $([bool](Get-Process consent -ErrorAction SilentlyContinue)); processes: $((Get-Process | Where-Object Name -match "$n|consent").Name -join ',')"; $p.Kill($true) }
+  Entry $n
 }
-$o = "PrivilegesRequiredOverridesAllowed=commandline"
-Build user1 1.0 lowest $o; Build user2 2.0 lowest $o; Build admin 1.0 admin ""; Build adminover 1.0 admin $o
-"`n##### what each installer's manifest asks Windows for"
-foreach ($n in "user1", "admin", "adminover") {
-  $t = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$PWD\out\$n.exe")); $m = [regex]::Match($t, 'requestedExecutionLevel[^/>]*')
-  "  $n.exe  $($m.Value)"
+"DONE"
+'@ | Set-Content $w\task.ps1
+$user = "$env:USERDOMAIN\$env:USERNAME"
+foreach ($logon in "Interactive", "S4U") {
+  Remove-Item $w\out.txt -ErrorAction SilentlyContinue
+  "RESULT ##### task, logon type $logon, run level Limited"
+  $a = New-ScheduledTaskAction -Execute (Get-Command pwsh).Source -Argument "-NoProfile -ExecutionPolicy Bypass -Command `"& C:\probe\task.ps1 *> C:\probe\out.txt`""
+  try { Register-ScheduledTask -TaskName probe -Action $a -Principal (New-ScheduledTaskPrincipal -UserId $user -LogonType $logon -RunLevel Limited) -Force -ErrorAction Stop | Out-Null } catch { "RESULT register failed: $_"; continue }
+  Start-ScheduledTask probe
+  foreach ($n in 1..90) { Start-Sleep 2; if ((Get-Content $w\out.txt -ErrorAction SilentlyContinue) -contains "DONE") { break } }
+  "RESULT task: $((Get-ScheduledTask probe).State), last result 0x$('{0:X}' -f (Get-ScheduledTaskInfo probe).LastTaskResult)"
+  Get-Content $w\out.txt -ErrorAction SilentlyContinue | ForEach-Object { "RESULT   $_" }
+  Unregister-ScheduledTask probe -Confirm:$false
 }
-function Entry($priv) { foreach ($h in "HKCU:", "HKLM:") { foreach ($w in "", "WOW6432Node\") {
-  $k = "$h\Software\${w}Microsoft\Windows\CurrentVersion\Uninstall\IceSuite.probe-${priv}_is1"
-  if (Test-Path $k) { $p = Get-ItemProperty $k; "    listed in $h$w version $($p.DisplayVersion) at $($p.InstallLocation)" } } } }
-function RunHeld($file, $priv, [string[]]$extra) {
-  $path = "$PWD\out\$file.exe"
-  $held = [IO.File]::Open($path, "Open", "Read", "Read")      # FILE_SHARE_READ only, as VerifiedFile does
-  try {
-    $i = [Diagnostics.ProcessStartInfo]::new($path); $i.UseShellExecute = $false      # CreateProcess
-    foreach ($a in @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") + $extra) { $i.ArgumentList.Add($a) }
-    try { $p = [Diagnostics.Process]::Start($i); if (-not $p.WaitForExit(90000)) { $p.Kill($true); "  $file $extra : TIMED OUT" } else { "  $file $extra : exit $($p.ExitCode)" } }
-    catch { "  $file $extra : did not start: $($_.Exception.InnerException.Message)" }
-  } finally { $held.Dispose() }
-  Entry $priv
-}
-"`n##### started with CreateProcess while the file is held"
-RunHeld user1 lowest "/CURRENTUSER"
-RunHeld user2 lowest "/CURRENTUSER"
-RunHeld adminover admin "/CURRENTUSER"
-"`n##### the scope switch left out"
-RunHeld adminover admin @()
-"`n##### the same from an account without admin rights in its token (basic user)"
-$path = "$PWD\out\admin.exe"
-runas /trustlevel:0x20000 "cmd /c `"`"$path`" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER > `"$PWD\basic.txt`" 2>&1 & echo exit %errorlevel% >> `"$PWD\basic.txt`"`"" 2>&1
-Start-Sleep 20; Get-Content basic.txt -ErrorAction SilentlyContinue
-Get-Process consent, admin -ErrorAction SilentlyContinue | Select-Object Name, Id | Out-String

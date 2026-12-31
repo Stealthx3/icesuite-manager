@@ -237,6 +237,30 @@ private slots:
         QVERIFY2(machine.isEmpty() || machine.contains(u"/ALLUSERS"), qPrintable(machine.join(u' ')));
     }
 
+    void anExeNeedsAnUninstallKey()
+    {
+        // a product code names an .msi; for an .exe it would leave us unable to find what was installed
+        const auto p = parseAppFeed(withInstaller(obj(fixture(u"channel/windows/icesuite-hello-qt.json"_s)), [](QJsonObject &i) {
+            i[u"identity"] = QJsonObject{{u"productCode"_s, u"{3F2504E0-4F89-41D3-9A0C-0305E82C3301}"_s}};
+        }));
+        QVERIFY(p.ok());
+        QVERIFY(!p.value.releases[0].installers[0].isInstallable());
+    }
+
+    void anIndexCantListEndlessApps()
+    {
+        const QUrl root(u"https://example.invalid/channel/"_s), at = root.resolved(QUrl(u"windows/index.json"_s));
+        QJsonObject o = obj(fixture(u"channel/windows/index.json"_s));
+        auto listing = [&](int n) {
+            QJsonArray apps;
+            for (int i = 0; i < n; ++i) apps << QJsonObject{{u"app"_s, u"app-%1"_s.arg(i)}, {u"name"_s, u"App"_s}, {u"feed"_s, u"app-%1.json"_s.arg(i)}};
+            o[u"apps"] = apps;
+            return parseChannelIndex(bytes(o), at, root);
+        };
+        QVERIFY(listing(200).ok());
+        QVERIFY(!listing(201).ok());                                  // each listed app is a download of its own
+    }
+
     void sharedExamplesReadTheSameHere()
     {
         const auto feed = parseAppFeed(fixture(u"icesuite-release/windows-feed-v1.example.json"_s));
@@ -284,6 +308,13 @@ private slots:
         QTest::newRow("network share address") << "file://server/share/" << false;
         QTest::newRow("network share, encoded backslash") << "file:///%5Cserver/share/" << false;
         QTest::newRow("network share, two encoded backslashes") << "file:///%5C%5Cserver/share/" << false;
+        QTest::newRow("network share, encoded slash") << "file:///%2Fserver/share/" << false;
+        QTest::newRow("network share, encoded device name") << "file:///%3F%3F/UNC/server/share/" << false;
+        QTest::newRow("network share behind a dot") << "file:///.//server/share/" << false;
+        QTest::newRow("network share, device name with backslashes") << "\\??\\UNC\\server\\share" << false;
+        QTest::newRow("network share, device name with slashes") << "/??/UNC/server/share" << false;
+        QTest::newRow("no drive letter") << "file:///folder/" << false;
+        QTest::newRow("drive address") << "file:///C:/folder/" << true;
         QTest::newRow("device path") << "\\\\?\\C:\\x" << false;
         QTest::newRow("backslash in an address") << "https://example.invalid/a%5Cb/" << false;
         QTest::newRow("ftp") << "ftp://example.invalid/" << false;
@@ -291,6 +322,9 @@ private slots:
     }
     void onlyHttpsOrThisMachineCanBeASource()
     {
+#ifndef Q_OS_WIN
+        QSKIP("the rows describe Windows paths");
+#endif
         QFETCH(QString, text); QFETCH(bool, ok);
         Channel c = testChannel();
         QCOMPARE(overrideRoot(c, sourceFromText(text)), ok);

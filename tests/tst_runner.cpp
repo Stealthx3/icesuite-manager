@@ -195,7 +195,8 @@ class TstRunner : public QObject
     {
         const QString log = QDir::toNativeSeparators(m_dir.filePath(QStringLiteral("uninstall.txt")));
         for (const InstalledApp &a : findInstalled(app).entries) {
-            const int code = QProcess::execute(QDir(a.location).filePath(QStringLiteral("unins000.exe")),
+            // its path comes from the entry: it is unins001.exe when an earlier uninstall was still tidying up
+            const int code = QProcess::execute(QString(a.uninstallCommand).remove(u'"'),
                                                {QStringLiteral("/VERYSILENT"), QStringLiteral("/SUPPRESSMSGBOXES"), QStringLiteral("/NORESTART"), QStringLiteral("/LOG=") + log});
             if (code != 0) qWarning("the uninstaller answered %d; its log:\n%s", code, QFile::exists(log) ? readFile(log).constData() : "(none)");
         }
@@ -596,13 +597,10 @@ private slots:
         }
         QVERIFY(crashed);
         LiveSystem next(data());
-        const quint64 seen = QDateTime::currentMSecsSinceEpoch();
         const auto outcomes = recover(next, [](const QString &) { stuck(); });
-        qInfo("recovered after %lld ms, exit code %lld, at %s; running:\n%s", qint64(QDateTime::currentMSecsSinceEpoch() - seen),
-              outcomes.empty() || !outcomes[0].exitCode ? qint64(-1) : qint64(*outcomes[0].exitCode),
-              qPrintable(QDateTime::currentDateTimeUtc().toString(QStringLiteral("HH:mm:ss.zzz"))), running().constData());
         QCOMPARE(outcomes.size(), size_t(1));
         QCOMPARE(int(outcomes[0].result), int(Result::Installed));
+        QCOMPARE(outcomes[0].exitCode.value(), quint32(0));              // it waited for the installer, not only for the entry
         QVERIFY(next.runFolders().isEmpty() && next.records().isEmpty());
         uninstall(kApp);
     }

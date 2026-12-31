@@ -1,7 +1,8 @@
 # Design: the installer runner
 
-Status: **revised on 31 Dec 2026 after the security review; no runner code before the coordinating session agrees.** The part
-for all users is in [ELEVATED-INSTALL.md](ELEVATED-INSTALL.md).
+Status: **agreed by the coordinating session on 31 Dec 2026** (the owner may overrule). Steps 1 to 5 and 7 to 9 are built in
+`src/core/runner.*`, over the thin Windows layer in `src/core/system.*`; nothing in the window calls them yet. The part for
+all users is in [ELEVATED-INSTALL.md](ELEVATED-INSTALL.md).
 
 ## Measured first
 
@@ -21,8 +22,10 @@ With real Inno Setup installers on GitHub's Windows Server 2025 runner
 Read from the pipeline's sample installer: Inno Setup 6.7.0; its product name and product version hold the app's name and
 the exact release version, padded with spaces.
 
-**Not seen yet:** that run was elevated, so nobody has watched what an installer that wants administrator rights does when
-it starts without them. The reviewer read Inno 6.3.3; that 6.7.0 behaves the same is to be tested.
+**An installer that wants administrator rights, started without them,** ended with exit code 1 and installed nothing, without
+a prompt ([run](https://github.com/Stealthx3/icesuite-manager/actions/runs/52962168974)). That was on GitHub's runner, where
+Windows is set to raise rights without asking and the process ran with a filtered token. On an ordinary PC a prompt is still
+to be expected; that needs the lab guest.
 
 ## One object, one way in
 
@@ -52,7 +55,7 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
      install it yourself."
 2. **Take the lock for this app,** held until step 9, so two installs of one app can't overlap.
 3. **Look at what is there now,** for this user and for all users, in the 64- and 32-bit lists: present or not, version,
-   folder, and when the entry last changed. Refuse if the app is installed for all users. If it is open, ask the person to
+   folder, and when the entry last changed. **Refuse if a list couldn't be read,** and if the app is installed for all users. If it is open, ask the person to
    close it.
 4. **Make a private folder** in the manager's own data folder, named `run-` and 32 random hex digits. It has two folders:
    `setup` for the installer and nothing else, and `temp` for what the installer unpacks. Copy the download in, checking
@@ -78,13 +81,16 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
 
 Only entries under this app's own key are looked at, so another program updating itself at that moment changes nothing.
 
+The rows are checked from the top, and the first that fits counts:
+
 | What is found | What the person sees |
 | --- | --- |
+| An entry for all users appeared **or changed**, whatever else is true | "*App* was installed for everyone on this PC, not only for you. To undo it, open Installed apps in Windows Settings, choose *App*, then Uninstall. Windows will ask for permission." With a button that opens that page |
+| A list couldn't be read | "The installer finished, but the result couldn't be checked." Never "wasn't installed" |
+| Exit code 8 | "Windows needs a restart before this can be installed. Restart, then try again." |
 | Exit code 0, this user's entry **changed**, and it has the expected version | Installed |
 | Exit code 3010, otherwise the same | "Installed. Restart your PC to finish." The manager never restarts it |
-| Exit code 8 | "Windows needs a restart before this can be installed. Restart, then try again." |
-| Exit code 0 but the entry didn't change, or has another version | "The installer finished, but the app wasn't installed." |
-| An entry for all users appeared **or changed** | "*App* was installed for everyone on this PC, not only for you. To undo it, open Installed apps in Windows Settings, choose *App*, then Uninstall. Windows will ask for permission." With a button that opens that page |
+| Exit code 0 or 3010, but the entry didn't change or has another version | "The installer finished, but the app wasn't installed." |
 | Any other exit code | "The install didn't finish," with the code and the option to try again |
 
 "Changed" matters: an update that did nothing leaves the right version in place and would otherwise look like success.
@@ -94,6 +100,8 @@ Only entries under this app's own key are looked at, so another program updating
 Before the installer is allowed to run, a record is written to disk: app, version, scope, private folder, what step 3 found,
 and the installer's process number with its start time (numbers are reused; the pair isn't). At the next start:
 
+- **The crash came before the installer was let go:** Windows ends it with the manager, because it is tied to it until then.
+  Nothing was installed.
 - **That process still runs:** wait for it, as in step 8.
 - **It doesn't:** do step 9. If the app isn't there in the expected version, offer to repair by installing it again.
 - **Then clean up:** delete private folders by their exact name pattern, only directly inside the manager's own folder, never
@@ -111,7 +119,9 @@ and the installer's process number with its start time (numbers are reused; the 
 ## Uninstalling
 
 Runs the app's own uninstaller with the same steps 1, 2, 3, 7, 8 and 9, and only when the app is listed for this user and the
-uninstaller lies in the app's own folder. Inno's uninstaller finishes its last work in a copy of itself, so "gone" is checked
+uninstaller lies in the app's own folder. Its path always comes from Windows' entry: it is usually `unins000.exe`, but
+`unins001.exe` when an earlier uninstall was still tidying up (seen in a test). **The uninstaller isn't verified:** it is a
+file the user's own programs can change, and nothing vouches for it. That is why it never runs as administrator. Inno's uninstaller finishes its last work in a copy of itself, so "gone" is checked
 again for a few seconds. For an app installed for all users, the manager opens Windows' own list instead.
 
 ## For all users: what waits
@@ -135,9 +145,12 @@ issuer in the pin, and a test with an expired signer.
 2. **`prepare()` and `run()`** for one user, with the refusals.
 3. **Install, update, uninstall**, then the P1 gate with the sample apps.
 
-GitHub's runner works as administrator, so step 1 refuses there. The gate first tries a scheduled task with limited rights
-for the same account, which needs no password, and **first proves that the task's rights really are limited**. If that
-doesn't work, the per-user half needs the Windows lab guest, asked for first.
+**GitHub's runner can't pass step 1.** It works as administrator, and a scheduled task with limited rights keeps full rights
+there ([run](https://github.com/Stealthx3/icesuite-manager/actions/runs/52960315894)). A token that Windows' own functions
+filtered is really limited (administrators group only for denying, normal integrity, no write access to `C:\Windows`), but
+Windows still marks it "elevated" ([run](https://github.com/Stealthx3/icesuite-manager/actions/runs/52962168974)), and the
+check refuses on any one sign. So the tests replace that single answer and use everything else for real, and the gate's proof
+that a normal manager installs needs the Windows lab guest.
 
-**To be tested when built:** crash and power-cut outcomes, and an installer that wants administrator rights started without
-them.
+**Still to be seen on the lab guest:** a whole install by a manager that isn't elevated; an installer that wants administrator
+rights there; a real power cut.

@@ -25,8 +25,9 @@ This file tracks it as checkboxes. Dates are forecasts; work starts when its dep
 - [ ] Nothing unsigned, and nothing from a different source, is ever installed for all users (`verify()` refuses it;
       done when the runner can't start anything without that verdict)
 - [ ] Installer runner: `.exe` (Inno Setup first, silent arguments and scope from the feed), `.msi`, `.msix`, `.zip`; timeout
-- [ ] Runner, the file it starts: a fresh private folder per run (only administrators can write it for all users),
-      reparse points refused, the copy verified there and started by the path its handle reports, no DLL beside it
+- [x] Runner, the file it starts, for one user: a fresh private folder per run, links refused, the copy verified there and
+      started by the path its handle reports, nothing beside it (for all users: with the signed helper, later)
+- [x] Runner, for one user: refusals, result from the entry before and after, a record on disk and recovery after a crash
 - [ ] Runner, revocation: build and check the chain ourselves; unknown revocation refused for all-user installs (what
       that means offline goes to the coordinating session first)
 - [ ] Before any publisher is pinned: signed feeds (a proposal; the keys are the owner's), product and version checked

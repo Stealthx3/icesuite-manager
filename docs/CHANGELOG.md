@@ -21,3 +21,5 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   are refused.
 - P1b.1: the inventory. The window shows which apps are installed, for whom, in which version, and whether a newer one is
   offered. It only reads.
+- P1b.2: the core can install one app for one user, check the result and sort out an install that a crash interrupted. The
+  manager adds every safety switch itself. Nothing in the window uses it yet.

@@ -9,10 +9,6 @@
 
 namespace icesuite {
 
-// The key an IceSuite app is listed under. Always built from the app's own id, never taken from a feed, so a feed can't
-// point the manager at another program. Empty when `app` isn't a valid id.
-QString uninstallKeyFor(const QString &app);
-
 struct InstalledApp {
     Scope scope = Scope::User;     // listed for this user, or for all users
     bool in32BitList = false;      // all users only: Windows keeps two lists there

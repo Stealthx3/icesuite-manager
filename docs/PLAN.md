@@ -25,11 +25,12 @@ This file tracks it as checkboxes. Dates are forecasts; work starts when its dep
 - [ ] Nothing unsigned, and nothing from a different source, is ever installed for all users (`verify()` refuses it;
       done when the runner can't start anything without that verdict)
 - [ ] Installer runner: `.exe` (Inno Setup first, silent arguments and scope from the feed), `.msi`, `.msix`, `.zip`; timeout
-- [ ] Runner, the file it starts: a fresh private folder per run (only administrators can write it for all users),
-      reparse points refused, the copy verified there and started by the path its handle reports, no DLL beside it
+- [x] Runner, the file it starts, for one user: a fresh private folder per run, links refused, the copy verified there and
+      started by the path its handle reports, nothing beside it (for all users: with the signed helper, later)
+- [x] Runner, for one user: refusals, result from the entry before and after, a record on disk and recovery after a crash
 - [ ] Runner, revocation: build and check the chain ourselves; unknown revocation refused for all-user installs (what
       that means offline goes to the coordinating session first)
-- [ ] Before any publisher is pinned: signed feeds (a proposal; the keys are the owner's), product and version checked
+- [ ] Before any publisher is pinned: `verify()` refuses a withdrawn certificate and one that can't be checked; signed feeds (a proposal; the keys are the owner's), product and version checked
       against the release, and the issuer or key in the pin, because SignPath Foundation signs every project as itself
 - [x] Inventory: reads installed apps and versions from Windows' uninstall entries (this user and all users, both lists), by
       a key built from the app's own id; unreadable is never reported as not installed

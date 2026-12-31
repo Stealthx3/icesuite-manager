@@ -222,6 +222,11 @@ Parsed<AppFeed> parseAppFeed(const QByteArray &json)
         Release r;
         QStringList w;
         if (v.isObject() && parseRelease(v.toObject(), r, w)) {
+            for (Installer &in : r.installers) {
+                if (in.identity.uninstallKey.isEmpty() || in.identity.uninstallKey == uninstallKeyFor(p.value.app)) continue;
+                w << QStringLiteral("installer %1 names another program's entry (ignored)").arg(in.name);
+                in.identity = {};
+            }
             p.value.releases << r;
             p.warnings << w;  // optional-field notes on a kept release
         } else {
@@ -313,6 +318,12 @@ bool isAllowedSilentArg(const QString &arg)
     return allowed.contains(arg);
 }
 
+QString uninstallKeyFor(const QString &app)
+{
+    static const QRegularExpression id(QStringLiteral("\\A[a-z0-9][a-z0-9-]{0,99}\\z"));
+    return id.match(app).hasMatch() ? QStringLiteral("IceSuite.%1_is1").arg(app) : QString();   // Inno Setup adds "_is1"
+}
+
 QString scopeSwitch(Scope scope)
 {
     return scope == Scope::User ? QStringLiteral("/CURRENTUSER") : QStringLiteral("/ALLUSERS");
@@ -321,7 +332,11 @@ QString scopeSwitch(Scope scope)
 std::optional<QStringList> installArguments(const Installer &installer, Scope scope)
 {
     if (installer.type != u"exe" || !installer.isInstallable() || !installer.scopes.contains(scope)) return std::nullopt;
-    return installer.silentArgs + QStringList{scopeSwitch(scope)};
+    QStringList args{QStringLiteral("/VERYSILENT"), QStringLiteral("/SUPPRESSMSGBOXES"), QStringLiteral("/NORESTART"),
+                     QStringLiteral("/RESTARTEXITCODE=3010"), QStringLiteral("/NOCLOSEAPPLICATIONS"), scopeSwitch(scope)};
+    for (const QString &a : installer.silentArgs)
+        if (!args.contains(a)) args << a;
+    return args;
 }
 
 bool unsignedAllowed(const Channel &channel, const Release &release)

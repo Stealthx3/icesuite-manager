@@ -64,8 +64,8 @@ private slots:
         QVERIFY(in.isInstallable());
         QCOMPARE(in.silentArgs, QStringList({u"/VERYSILENT"_s, u"/SUPPRESSMSGBOXES"_s, u"/NORESTART"_s}));
         QCOMPARE(in.scopes.size(), qsizetype(2));
-        QCOMPARE(installArguments(in, Scope::User).value(), in.silentArgs + QStringList{u"/CURRENTUSER"_s});
-        QCOMPARE(installArguments(in, Scope::Machine).value(), in.silentArgs + QStringList{u"/ALLUSERS"_s});
+        QCOMPARE(installArguments(in, Scope::User).value().join(u' '), u"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /NOCLOSEAPPLICATIONS /CURRENTUSER"_s);
+        QCOMPARE(installArguments(in, Scope::Machine).value().join(u' '), u"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /NOCLOSEAPPLICATIONS /ALLUSERS"_s);
         QCOMPARE(in.identity.uninstallKey, u"IceSuite.icesuite-hello-qt_is1"_s);
         QVERIFY(p.value.publisher.isEmpty());   // absent until SignPath, as in real feeds
     }
@@ -245,6 +245,24 @@ private slots:
         QVERIFY(!installArguments(p.value.releases[0].installers[0], Scope::User).has_value());
     }
 
+    void theManagersSwitchesDontDependOnTheFeed()
+    {
+        Installer in = parseAppFeed(fixture(u"channel/windows/icesuite-hello-qt.json"_s)).value.releases[0].installers[0];
+        in.silentArgs = {u"/SP-"_s};
+        const QString args = installArguments(in, Scope::User).value().join(u' ');
+        QCOMPARE(args, u"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /NOCLOSEAPPLICATIONS /CURRENTUSER /SP-"_s);
+    }
+
+    void aFeedCantNameAnotherProgram()
+    {
+        for (const QString &key : {u"IceSuite.icesuite-hello-compose_is1"_s, u"icesuite.icesuite-hello-qt_is1"_s, u"Firefox"_s}) {
+            const auto p = parseAppFeed(withInstaller(obj(fixture(u"channel/windows/icesuite-hello-qt.json"_s)),
+                                                      [&](QJsonObject &i) { i[u"identity"] = QJsonObject{{u"uninstallKey"_s, key}}; }));
+            QVERIFY(p.ok());
+            QVERIFY2(!p.value.releases[0].installers[0].isInstallable(), qPrintable(key));
+        }
+    }
+
     void anExeNeedsAnUninstallKey()
     {
         // a product code names an .msi; for an .exe it would leave us unable to find what was installed
@@ -282,6 +300,19 @@ private slots:
                                              root.resolved(QUrl(u"windows/index.json"_s)), root);
         QVERIFY2(index.ok(), qPrintable(index.errors.join(u"; ")));
         QCOMPARE(index.value.apps.size(), qsizetype(1));
+    }
+
+    void thePublishersSchemaAllowsWhatWeAllow()
+    {
+        const QJsonObject schema = obj(fixture(u"icesuite-release/windows-feed-v1.schema.json"_s));
+        const QJsonObject installer = schema[u"$defs"][u"installer"][u"properties"].toObject();
+        const QJsonArray silent = installer[u"silentArgs"][u"items"][u"enum"].toArray();
+        QCOMPARE(silent.size(), qsizetype(5));
+        for (const QJsonValue &v : silent) QVERIFY2(isAllowedSilentArg(v.toString()), qPrintable(v.toString()));
+        const QJsonObject scopes = installer[u"scopes"][u"properties"].toObject();
+        QCOMPARE(scopes.keys(), QStringList({u"machine"_s, u"user"_s}));
+        QCOMPARE(scopes[u"user"][u"items"][u"enum"].toArray(), QJsonArray{scopeSwitch(Scope::User)});
+        QCOMPARE(scopes[u"machine"][u"items"][u"enum"].toArray(), QJsonArray{scopeSwitch(Scope::Machine)});
     }
 
     void sharedArgumentListsReadTheSameHere_data()

@@ -9,6 +9,12 @@
 namespace icesuite {
 
 namespace {
+// Messages can end up in a report, and a local folder's path holds the user's name.
+QString shown(const QUrl &url) { return url.isLocalFile() ? url.fileName() : url.toDisplayString(); }
+QString problemOf(const QNetworkReply *reply)
+{
+    return reply->url().isLocalFile() ? FeedClient::tr("the file can't be read") : reply->errorString();
+}
 constexpr qint64 kMaxDocumentBytes = 4 * 1024 * 1024;  // a feed or index is a few KB; refuse anything absurd
 }
 
@@ -72,14 +78,14 @@ void FeedClient::get(const QUrl &url, Done done)
         // the address that answered, after any redirect, must still be on the channel's site
         if (reply->error() == QNetworkReply::NoError && !isUnderRoot(reply->url(), m_channel.root)) {
             m_problems << tr("%1 was redirected off the channel's site, to %2")
-                              .arg(reply->request().url().toDisplayString(), reply->url().toDisplayString());
+                              .arg(shown(reply->request().url()), shown(reply->url()));
             if (isIndex)
                 emit failed(tr("The channel's app list was redirected off its site"));
             doneOne();
             return;
         }
         if (body->size() > kMaxDocumentBytes) {
-            const QString what = tr("%1 is larger than any app list or feed should be").arg(reply->request().url().toDisplayString());
+            const QString what = tr("%1 is larger than any app list or feed should be").arg(shown(reply->request().url()));
             if (isIndex) emit failed(what); else m_problems << what;
         } else {
             done(reply, *body);
@@ -96,7 +102,7 @@ void FeedClient::doneOne()
 void FeedClient::onIndex(QNetworkReply *reply, const QByteArray &body)
 {
     if (reply->error() != QNetworkReply::NoError) {
-        emit failed(tr("Couldn't load the channel's app list: %1").arg(reply->errorString()));
+        emit failed(tr("Couldn't load the channel's app list: %1").arg(problemOf(reply)));
         return;
     }
     const auto parsed = parseChannelIndex(body, reply->url(), m_channel.root);
@@ -118,7 +124,7 @@ void FeedClient::onIndex(QNetworkReply *reply, const QByteArray &body)
 void FeedClient::onFeed(const IndexEntry &entry, QNetworkReply *reply, const QByteArray &body)
 {
     if (reply->error() != QNetworkReply::NoError) {
-        m_problems << tr("%1: couldn't load its feed: %2").arg(entry.app, reply->errorString());
+        m_problems << tr("%1: couldn't load its feed: %2").arg(entry.app, problemOf(reply));
         return;
     }
     const auto parsed = parseAppFeed(body);

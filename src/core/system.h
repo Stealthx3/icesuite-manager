@@ -1,0 +1,121 @@
+#pragma once
+// The runner's thin layer over Windows. Each function does one thing and decides nothing; the order of steps and every
+// decision are in runner.cpp. Tests replace single functions, or stop at a chosen point to play a crash.
+
+#include "inventory.h"
+#include "verifier.h"
+
+#include <QByteArray>
+#include <QString>
+#include <QStringList>
+
+#include <functional>
+#include <memory>
+#include <optional>
+
+namespace icesuite {
+
+enum class Elevation {
+    Normal,             // an ordinary program: the only case in which anything is installed
+    StartedElevated,    // this program was started as administrator; started normally, it wouldn't be
+    AlwaysElevated,     // every program of this user runs as administrator (UAC off, built-in Administrator)
+    Unknown,            // Windows didn't say
+};
+
+// What Windows says about a program's rights. Any one of them is enough to count as elevated: a token can hold power that
+// only the flag shows. Nothing means Windows didn't answer.
+struct RightsSigns {
+    bool flag = false;               // Windows' own "elevated"
+    bool administrator = false;      // the administrators group is there and enabled
+    bool highIntegrity = false;      // high or system integrity
+    bool byPrompt = false;           // the full half of a split token: this start was elevated, a normal one wouldn't be
+};
+Elevation judgeElevation(const std::optional<RightsSigns> &signs);
+
+// Programs running from a folder.
+struct OpenPrograms {
+    QStringList names;
+    bool known = true;               // false: Windows couldn't say, which never counts as "none"
+    bool none() const { return known && names.isEmpty(); }
+};
+
+struct StoredRecord {
+    enum State { Missing, Unreadable, Read } state = Missing;
+    QByteArray bytes;
+};
+
+// Something held until this goes away, also when the program crashes.
+class Hold
+{
+public:
+    virtual ~Hold() = default;
+};
+
+// The private folder of one install.
+struct RunFolder {
+    QString name;                    // "run-" and 32 hex digits
+    QString setup;                   // holds the installer and nothing else
+    QString temp;                    // the installer's TEMP
+    std::unique_ptr<Hold> inUse;     // keeps another manager from cleaning it up
+};
+
+class InstallerProcess
+{
+public:
+    virtual ~InstallerProcess() = default;   // ends the process if it was never let go; never afterwards
+    virtual quint32 id() const = 0;
+    virtual quint64 startTime() const = 0;   // with the id, names this process for good (ids are used again)
+    virtual bool runsFile(const VerifiedFile &file) const = 0;
+    virtual bool letGo() = 0;
+    enum class Wait { Ended, StillRunning, Failed };
+    virtual Wait wait(int ms) = 0;
+    virtual std::optional<quint32> exitCode() const = 0;
+};
+
+class System
+{
+public:
+    explicit System(const QString &dataFolder);
+    virtual ~System();
+
+    virtual Elevation elevation() const;
+    virtual Inventory installed(const QString &app) const;
+    virtual OpenPrograms openPrograms(const QString &folder) const;           // "none" for a folder that doesn't exist
+    virtual std::unique_ptr<Hold> lockApp(const QString &app);                // nothing when another install has it
+
+    virtual std::optional<RunFolder> makeRunFolder(QString *error);
+    virtual bool copyIn(const QString &from, const QString &to, qint64 size, QString *error);   // refuses links
+    virtual bool isDirectlyIn(const VerifiedFile &file, const QString &folder, QString *realPath) const;
+    struct Product { QString name, version; };                                // as text, trimmed; empty when there is none
+    virtual Product product(const QString &program) const;
+
+    struct Started {
+        std::unique_ptr<InstallerProcess> process;
+        bool needsElevation = false;
+        QString error;
+    };
+    virtual Started startPaused(const QString &program, const QStringList &arguments, const QString &temp);
+    // The program with this id and start time, if its file is in `folder`.
+    virtual std::unique_ptr<InstallerProcess> findProcess(quint32 id, quint64 startTime, const QString &folder) const;
+    virtual void pause(int ms) const;
+    virtual int patienceMs() const { return 10 * 60 * 1000; }                 // then the person is told it still runs
+
+    virtual bool saveRecord(const QString &app, const QByteArray &json);
+    virtual QStringList recordedApps() const;
+    virtual StoredRecord readRecord(const QString &app) const;
+    virtual void removeRecord(const QString &app);
+    virtual QStringList runFolders() const;                                   // names only
+    QString runFolderPath(const QString &name) const;
+    // Never through a link, never one a manager holds, never one a program runs from (or where that can't be told).
+    virtual void removeRunFolder(const QString &name);
+
+    enum class Point { Started, Recorded, LetGo, Ended, Judged };
+    virtual void reached(Point) {}
+
+private:
+    QString m_data;
+};
+
+bool isRunFolderName(const QString &name);
+
+} // namespace icesuite

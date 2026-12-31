@@ -38,7 +38,7 @@ std::unique_ptr<VerifiedFile> VerifiedFile::open(const QString &path, QString *e
     HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ, FILE_SHARE_READ, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        if (error) *error = QStringLiteral("can't open %1 for checking (error %2)").arg(path).arg(GetLastError());
+        if (error) *error = QStringLiteral("the file can't be opened for checking (error %1)").arg(GetLastError());
         return nullptr;
     }
     std::unique_ptr<VerifiedFile> f(new VerifiedFile);
@@ -146,7 +146,7 @@ std::unique_ptr<VerifiedFile> VerifiedFile::open(const QString &path, QString *e
 {
     auto *file = new QFile(path);
     if (!file->open(QIODevice::ReadOnly)) {
-        if (error) *error = QStringLiteral("can't open %1 for checking").arg(path);
+        if (error) *error = QStringLiteral("the file can't be opened for checking");
         delete file;
         return nullptr;
     }

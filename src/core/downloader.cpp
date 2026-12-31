@@ -57,7 +57,7 @@ void Downloader::start(const QUrl &url, qint64 expectedSize, const QString &dir,
     m_file.setFileName(m_final + partialSuffix());
     m_resumeFrom = m_file.exists() ? m_file.size() : 0;
     if (m_resumeFrom >= expectedSize) { m_file.remove(); m_resumeFrom = 0; }   // stale or oversized: start over
-    if (!m_file.open(QIODevice::ReadWrite)) { fail(tr("can't write %1").arg(m_file.fileName()), false); return; }
+    if (!m_file.open(QIODevice::ReadWrite)) { fail(tr("can't write the download"), false); return; }
 
     QNetworkRequest req(url);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);

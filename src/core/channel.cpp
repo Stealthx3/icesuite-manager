@@ -12,7 +12,9 @@ Channel testChannel()
     const QByteArray env = qgetenv("ICESUITE_MANAGER_CHANNEL_URL");
     c.root = QUrl(QStringLiteral("https://stealthx3.github.io/icesuite-test/"));
     if (!env.isEmpty()) overrideRoot(c, sourceFromText(QString::fromUtf8(env)));
-    c.publisher = QString();  // pinned here when SignPath's certificate exists
+    // Pinned here when SignPath's certificate exists, and not before verify() refuses both a withdrawn certificate and one
+    // whose state can't be checked (docs/design/REVOCATION.md). Today that holds only because nothing is pinned.
+    c.publisher = QString();
     return c;
 }
 

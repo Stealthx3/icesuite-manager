@@ -31,6 +31,19 @@ jobs:
           if ($LASTEXITCODE) { throw "configure failed" }
           cmake --build build --config Release --parallel
           if ($LASTEXITCODE) { throw "build failed" }
+      - name: Made-up installers for the runner tests
+        shell: pwsh
+        run: |
+          choco install innosetup --version=6.7.0 --allow-downgrade -y --no-progress | Select-Object -Last 3
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $out = Join-Path $env:RUNNER_TEMP "installers"
+          foreach ($i in @("good", "1.0.0", "icesuite-live-test", "lowest", "1"), @("good", "1.1.0", "icesuite-live-test", "lowest", "1"),
+                         @("admin", "1.0.0", "icesuite-live-admin", "admin", "0")) {
+            & $iscc /Q "/DName=$($i[0])" "/DVersion=$($i[1])" "/DApp=$($i[2])" "/DPrivileges=$($i[3])" "/DOverride=$($i[4])" `
+              "/DOut=$out" "/DApp1=$env:SystemRoot\System32\ping.exe" tests\installers\test-app.iss
+            if ($LASTEXITCODE) { throw "iscc failed" }
+          }
+          "ICESUITE_TEST_INSTALLERS=$out" >> $env:GITHUB_ENV
       - name: Unit tests
         shell: pwsh
         run: |
@@ -38,7 +51,7 @@ jobs:
           $env:ICESUITE_TEST_SIGNED_FILE = "$env:QT_ROOT\bin\Qt6Core.dll"   # a validly signed file from another publisher
           $env:ICESUITE_TEST_MAY_CHANGE_TRUST = "1"   # this runner is thrown away: a test may edit its certificate lists
           $env:ICESUITE_TEST_MAY_CHANGE_SYSTEM = "1"  # and add made-up entries to the list of installed apps
-          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error --timeout 240
           $code = $LASTEXITCODE
           Get-ChildItem build\test-results\*.txt | Get-Content   # every test's own results, passed or failed
           if ($code) { throw "tests failed" }

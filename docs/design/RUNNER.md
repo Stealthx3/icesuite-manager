@@ -33,8 +33,9 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
 ## What the feed may not decide
 
 - **Which program is "the app".** The uninstall key is always built from the app's own id: `IceSuite.<app>_is1`. A feed that
-  names another is refused, so it can't point the manager at someone else's program. The form is to be settled with
-  icesuite-release, whose `windows.yml` can still be given another id today.
+  names another is refused, so it can't point the manager at someone else's program. icesuite-release
+  builds every installer with that id and its publisher refuses any other key (its #16, not merged yet). For one user the
+  entry is in this user's list; for all users it is in the 64-bit list.
 - **The switches.** The manager always passes its own, whatever the feed lists: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART
   /CURRENTUSER /RESTARTEXITCODE=3010 /NOCLOSEAPPLICATIONS`. The feed's `silentArgs` may only add `/NOCANCEL` and `/SP-`.
   - Without `/RESTARTEXITCODE`, Inno reports a needed restart as plain success. 3010 is Windows' own number for it.
@@ -57,8 +58,12 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
    `setup` for the installer and nothing else, and `temp` for what the installer unpacks. Copy the download in, checking
    that neither is a link.
 5. **Verify the copy** through its held handle, and ask the handle for its real path. Refuse if that is outside the folder.
-   Then read the program's own product name and version: both must match the release, and a version older than the installed
-   one is refused unless the person asked for it. The same version is allowed, as a repair.
+   Then read the program's own product version, as text and without the spaces Inno pads it with. It must be exactly the
+   release's version. The numeric version fields are never used: they can't tell alpha.1 from alpha.2. A version older than
+   the installed one is refused unless the person asked for it. The same version is allowed, as a repair.
+   - The product name must match too, **once icesuite-release's publisher checks it**. Until then nothing guarantees that it
+     equals the feed's name, and a mismatch would refuse good installers. A feed that points at another app's installer is
+     still caught in step 9, but only after it ran.
 6. **Tell the person** before starting: "Windows should not ask you for permission during this install. If it does, choose
    No."
 7. **Start it** with CreateProcess, paused: the path from step 5, the system folder as working folder, a clean environment

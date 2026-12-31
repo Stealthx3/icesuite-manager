@@ -1,4 +1,5 @@
 #include "runner.h"
+#include "version.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -15,13 +16,15 @@ PreparedInstall::PreparedInstall(PreparedInstall &&o) noexcept
     o.m_system = nullptr;
 }
 
-PreparedInstall::~PreparedInstall()
+void PreparedInstall::removeFolder()
 {
-    if (!m_system) return;
     m_file.reset();
     m_folder.inUse.reset();
-    m_system->removeRunFolder(m_folder.name);
+    if (m_system && !m_folder.name.isEmpty()) m_system->removeRunFolder(m_folder.name);
+    m_folder.name.clear();
 }
+
+PreparedInstall::~PreparedInstall() { removeFolder(); }   // m_lock goes after this
 
 namespace {
 
@@ -40,12 +43,13 @@ std::optional<Refused> refusedForElevation(const System &system)
 std::optional<Refused> refusedForState(const System &system, const Inventory &now)
 {
     if (!now.isKnown()) return Refused{Refusal::CantReadInstalled, now.error};
-    QStringList open;
-    for (const InstalledApp &a : now.entries) {
+    for (const InstalledApp &a : now.entries)
         if (a.scope == Scope::Machine) return Refused{Refusal::InstalledForAll, a.version};
-        open << system.openPrograms(a.location);
+    for (const InstalledApp &a : now.entries) {
+        const OpenPrograms open = system.openPrograms(a.location);
+        if (!open.names.isEmpty()) return Refused{Refusal::AppIsOpen, open.names.join(QStringLiteral(", "))};
+        if (!open.known) return Refused{Refusal::CantTellIfOpen, {}};
     }
-    if (!open.isEmpty()) return Refused{Refusal::AppIsOpen, open.join(QStringLiteral(", "))};
     return std::nullopt;
 }
 
@@ -90,7 +94,7 @@ struct Record {
         Record r;
         r.version = o.value(u"version").toString();
         r.folder = o.value(u"folder").toString();
-        if (o.value(u"format").toInt() != 1 || r.version.isEmpty() || !isRunFolderName(r.folder) || !o.value(u"before").isArray()) return std::nullopt;
+        if (o.value(u"format").toInt() != 1 || !isValidVersion(r.version) || !isRunFolderName(r.folder) || !o.value(u"before").isArray()) return std::nullopt;
         for (const QJsonValue &v : o.value(u"before").toArray()) r.before.entries << fromJson(v.toObject());
         r.processId = quint32(o.value(u"processId").toInteger());
         r.processStart = o.value(u"processStart").toString().toULongLong();
@@ -98,17 +102,37 @@ struct Record {
     }
 };
 
-// Waits as long as it takes; false when waiting itself fails.
-bool waitFor(const System &system, InstallerProcess &process, const std::function<void()> &stillRunning)
+struct End {
+    bool over = false;                       // false: it can't be told, so nothing of it may be touched
+    std::optional<quint32> exitCode;         // only when the program we started did all of the work
+};
+
+// Waits as long as it takes. An install is over when nothing runs from its private folder any more: Inno Setup does the
+// work in a second program there, which goes on if someone ends the first.
+End waitUntilOver(const System &system, InstallerProcess *process, const QString &folder, const std::function<void()> &stillRunning)
 {
-    for (bool told = false;;) {
-        switch (process.wait(system.patienceMs())) {
-        case InstallerProcess::Wait::Ended: return true;
-        case InstallerProcess::Wait::Failed: return false;
-        case InstallerProcess::Wait::StillRunning:
-            if (!told && stillRunning) stillRunning();
-            told = true;
+    bool told = false;
+    const auto tell = [&] { if (!told && stillRunning) stillRunning(); told = true; };
+    End end;
+    while (process) {
+        const auto w = process->wait(system.patienceMs());
+        if (w == InstallerProcess::Wait::Failed) return end;
+        if (w == InstallerProcess::Wait::Ended) { end.exitCode = process->exitCode(); break; }
+        tell();
+    }
+    constexpr int kLookEveryMs = 500, kGraceLooks = 2, kUnknownLooks = 10;
+    int seen = 0, unknown = 0;
+    for (qint64 waited = 0;; waited += kLookEveryMs) {
+        const OpenPrograms open = system.openPrograms(folder);
+        if (open.none()) { end.over = true; return end; }
+        if (!open.names.isEmpty()) {
+            unknown = 0;
+            if (++seen > kGraceLooks) end.exitCode.reset();   // it outlived the first program, whose answer says nothing now
+        } else if (++unknown >= kUnknownLooks) {
+            return End();
         }
+        if (waited >= system.patienceMs()) tell();
+        system.pause(kLookEveryMs);
     }
 }
 
@@ -125,7 +149,8 @@ Result judge(const Inventory &before, const Inventory &after, const QString &ver
     bool there = false;
     for (const InstalledApp &a : after.entries)
         there |= a.scope == Scope::User && a.version == version && !before.entries.contains(a);
-    if (!exitCode) return there ? Result::Installed : Result::Interrupted;
+    // without its exit code nobody knows whether it got to its end: the entry is written before the last of the work
+    if (!exitCode) return there ? Result::SeemsInstalled : Result::Interrupted;
     if (*exitCode == 0) return there ? Result::Installed : Result::NotInstalled;
     if (*exitCode == kRestartNeeded) return there ? Result::InstalledRestartNeeded : Result::NotInstalled;
     return Result::Failed;
@@ -148,7 +173,7 @@ std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequ
     p.m_arguments = *arguments;
     p.m_lock = system.lockApp(r.app);
     if (!p.m_lock) return Refused{Refusal::Busy, {}};
-    if (system.records().contains(r.app)) return Refused{Refusal::Unfinished, {}};
+    if (system.readRecord(r.app).state != StoredRecord::Missing) return Refused{Refusal::Unfinished, {}};
 
     // 3. what is there now
     p.m_before = system.installed(r.app);
@@ -210,21 +235,20 @@ struct Runner {
         system.reached(System::Point::LetGo);
 
         // 8. wait, holding the file
-        if (!waitFor(system, process, stillRunning)) {
+        const End end = waitUntilOver(system, &process, system.runFolderPath(p.m_folder.name), stillRunning);
+        if (!end.over) {
             // it may still run: leave its folder and the record for recover()
-            p.m_system = nullptr;
+            p.m_folder.name.clear();
             return Outcome{Result::CantCheck, p.m_app, p.m_version, std::nullopt};
         }
         system.reached(System::Point::Ended);
 
         // 9. the result, then clean up: the record last, so that a crash here only repeats this step
-        const Outcome outcome{judge(p.m_before, system.installed(p.m_app), p.m_version, process.exitCode()), p.m_app, p.m_version, process.exitCode()};
+        // while the app is still locked, or the record could be the next install's
+        const Outcome outcome{judge(p.m_before, system.installed(p.m_app), p.m_version, end.exitCode), p.m_app, p.m_version, end.exitCode};
         system.reached(System::Point::Judged);
-        const QString app = p.m_app;
-        {
-            const PreparedInstall done = std::move(p);   // deletes the folder; the lock goes with it
-        }
-        system.removeRecord(app);
+        p.removeFolder();
+        system.removeRecord(p.m_app);
         return outcome;
     }
 };
@@ -240,32 +264,41 @@ std::vector<Outcome> recover(System &system, const std::function<void(const QStr
     // it deletes files in folders the user's programs can change, so never as administrator
     if (system.elevation() != Elevation::Normal) return outcomes;
 
-    QSet<QString> keep;                                    // folders of installs we can't sort out now
-    const auto records = system.records();
-    for (auto it = records.begin(); it != records.end(); ++it) {
-        const QString &app = it.key();
-        const auto record = Record::fromBytes(it.value());
-        const auto lock = system.lockApp(app);
-        if (!lock) {                                       // another manager is at it
-            if (record) keep << record->folder;
-            continue;
-        }
-        if (!record) {                                     // unreadable: nothing to compare with
-            outcomes.push_back({Result::CantCheck, app, {}, std::nullopt});
-            system.removeRecord(app);
-            continue;
-        }
-        std::optional<quint32> exitCode;
-        if (const auto process = system.findProcess(record->processId, record->processStart)) {
-            if (!waitFor(system, *process, [&] { if (stillRunning) stillRunning(app); })) { keep << record->folder; continue; }
-            exitCode = process->exitCode();
-        }
-        outcomes.push_back({judge(record->before, system.installed(app), record->version, exitCode), app, record->version, exitCode});
+    const auto report = [&](Result result, const QString &app, const QString &version, std::optional<quint32> exitCode) {
+        outcomes.push_back({result, app, version, exitCode});
+    };
+    QSet<QString> owned;                                   // folders that a readable record speaks for
+    std::vector<std::pair<QString, std::unique_ptr<Hold>>> damaged;
+    for (const QString &app : system.recordedApps()) {
+        auto lock = system.lockApp(app);
+        // read it only now: until we had the lock, another manager could still finish with it
+        const StoredRecord stored = system.readRecord(app);
+        const auto record = stored.state == StoredRecord::Read ? Record::fromBytes(stored.bytes) : std::nullopt;
+        if (record) owned << record->folder;
+        if (!lock || stored.state != StoredRecord::Read) continue;   // someone else's, gone, or not to be opened now: leave it
+        if (!record) { damaged.emplace_back(app, std::move(lock)); continue; }
+
+        const QString folder = system.runFolderPath(record->folder);
+        const auto process = system.findProcess(record->processId, record->processStart, folder);
+        const End end = waitUntilOver(system, process.get(), folder, [&] { if (stillRunning) stillRunning(app); });
+        if (!end.over) continue;
+        report(judge(record->before, system.installed(app), record->version, end.exitCode), app, record->version, end.exitCode);
         system.removeRunFolder(record->folder);
+        system.removeRecord(app);
+        owned.remove(record->folder);
+    }
+    // A damaged record doesn't say which folder is its own. While something runs in one that nobody else speaks for, that may
+    // be its installer, and the record stays.
+    bool quiet = true;
+    for (const QString &name : system.runFolders())
+        if (!owned.contains(name) && !system.openPrograms(system.runFolderPath(name)).none()) quiet = false;
+    for (const auto &[app, lock] : damaged) {
+        if (!quiet) break;
+        report(Result::CantCheck, app, {}, std::nullopt);
         system.removeRecord(app);
     }
     for (const QString &name : system.runFolders())
-        if (!keep.contains(name)) system.removeRunFolder(name);   // leftovers; one in use refuses by itself
+        if (!owned.contains(name)) system.removeRunFolder(name);     // leftovers; one in use refuses by itself
     return outcomes;
 }
 

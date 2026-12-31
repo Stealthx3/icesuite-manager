@@ -6,7 +6,6 @@
 #include "verifier.h"
 
 #include <QByteArray>
-#include <QHash>
 #include <QString>
 #include <QStringList>
 
@@ -21,6 +20,28 @@ enum class Elevation {
     StartedElevated,    // this program was started as administrator; started normally, it wouldn't be
     AlwaysElevated,     // every program of this user runs as administrator (UAC off, built-in Administrator)
     Unknown,            // Windows didn't say
+};
+
+// What Windows says about a program's rights. Any one of them is enough to count as elevated: a token can hold power that
+// only the flag shows. Nothing means Windows didn't answer.
+struct RightsSigns {
+    bool flag = false;               // Windows' own "elevated"
+    bool administrator = false;      // the administrators group is there and enabled
+    bool highIntegrity = false;      // high or system integrity
+    bool byPrompt = false;           // the full half of a split token: this start was elevated, a normal one wouldn't be
+};
+Elevation judgeElevation(const std::optional<RightsSigns> &signs);
+
+// Programs running from a folder.
+struct OpenPrograms {
+    QStringList names;
+    bool known = true;               // false: Windows couldn't say, which never counts as "none"
+    bool none() const { return known && names.isEmpty(); }
+};
+
+struct StoredRecord {
+    enum State { Missing, Unreadable, Read } state = Missing;
+    QByteArray bytes;
 };
 
 // Something held until this goes away, also when the program crashes.
@@ -59,7 +80,7 @@ public:
 
     virtual Elevation elevation() const;
     virtual Inventory installed(const QString &app) const;
-    virtual QStringList openPrograms(const QString &folder) const;            // running programs whose file is in there
+    virtual OpenPrograms openPrograms(const QString &folder) const;           // "none" for a folder that doesn't exist
     virtual std::unique_ptr<Hold> lockApp(const QString &app);                // nothing when another install has it
 
     virtual std::optional<RunFolder> makeRunFolder(QString *error);
@@ -74,14 +95,19 @@ public:
         QString error;
     };
     virtual Started startPaused(const QString &program, const QStringList &arguments, const QString &temp);
-    virtual std::unique_ptr<InstallerProcess> findProcess(quint32 id, quint64 startTime) const;
+    // The program with this id and start time, if its file is in `folder`.
+    virtual std::unique_ptr<InstallerProcess> findProcess(quint32 id, quint64 startTime, const QString &folder) const;
+    virtual void pause(int ms) const;
     virtual int patienceMs() const { return 10 * 60 * 1000; }                 // then the person is told it still runs
 
     virtual bool saveRecord(const QString &app, const QByteArray &json);
-    virtual QHash<QString, QByteArray> records() const;                       // by app
+    virtual QStringList recordedApps() const;
+    virtual StoredRecord readRecord(const QString &app) const;
     virtual void removeRecord(const QString &app);
     virtual QStringList runFolders() const;                                   // names only
-    virtual void removeRunFolder(const QString &name);                        // never through a link, never one in use
+    QString runFolderPath(const QString &name) const;
+    // Never through a link, never one a manager holds, never one a program runs from (or where that can't be told).
+    virtual void removeRunFolder(const QString &name);
 
     enum class Point { Started, Recorded, LetGo, Ended, Judged };
     virtual void reached(Point) {}

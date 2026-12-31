@@ -36,6 +36,7 @@ public:
     Handle &operator=(const Handle &) = delete;
     HANDLE get() const { return m_h; }
     explicit operator bool() const { return m_h != nullptr; }
+    void leak() { m_h = nullptr; }
 
 private:
     HANDLE m_h;
@@ -73,6 +74,26 @@ QString programOf(HANDLE process)
     std::vector<wchar_t> buf(32768);
     DWORD n = DWORD(buf.size());
     return QueryFullProcessImageNameW(process, 0, buf.data(), &n) ? QString::fromWCharArray(buf.data(), int(n)) : QString();
+}
+// The same, in the form finalPath() gives, for comparing: short names ("RUNNER~1") are spelled out.
+QString realProgramOf(HANDLE process)
+{
+    const QString program = programOf(process);
+    if (!program.contains(u'~')) return program;
+    const Handle h = openItself(program, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    const QString real = h ? finalPath(h.get()) : QString();
+    return real.isEmpty() ? program : real;
+}
+// Where a folder really is, following links, ending in a backslash.
+QString realFolder(const QString &folder, bool *missing)
+{
+    const Handle dir(CreateFileW(wide(exact(folder)), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                 FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    const DWORD why = dir ? 0 : GetLastError();
+    *missing = why == ERROR_FILE_NOT_FOUND || why == ERROR_PATH_NOT_FOUND;
+    QString real = dir ? finalPath(dir.get()) : QString();
+    if (!real.isEmpty() && !real.endsWith(u'\\')) real += u'\\';
+    return real;
 }
 quint64 startTimeOf(HANDLE process)
 {
@@ -121,7 +142,8 @@ public:
         // Until here, the job ended the process with us. From now on it must outlive a crash of ours. In this order a crash
         // in between ends an installer that has barely begun; the other way round it would leave one paused for ever.
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION none{};
-        SetInformationJobObject(m_job.get(), JobObjectExtendedLimitInformation, &none, sizeof(none));
+        // If untying fails, never close the job while we live, because closing it would end the installer.
+        if (!SetInformationJobObject(m_job.get(), JobObjectExtendedLimitInformation, &none, sizeof(none))) m_job.leak();
         return true;
     }
     Wait wait(int ms) override
@@ -183,10 +205,17 @@ bool isRunFolderName(const QString &name)
 System::System(const QString &dataFolder) : m_data(QDir::cleanPath(QDir(dataFolder).absolutePath())) {}
 System::~System() = default;
 
+Elevation judgeElevation(const std::optional<RightsSigns> &s)
+{
+    if (!s) return Elevation::Unknown;
+    if (!s->flag && !s->administrator && !s->highIntegrity && !s->byPrompt) return Elevation::Normal;
+    return s->byPrompt ? Elevation::StartedElevated : Elevation::AlwaysElevated;
+}
+
 Elevation System::elevation() const
 {
     HANDLE raw = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw)) return Elevation::Unknown;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw)) return judgeElevation(std::nullopt);
     const Handle token(raw);
     DWORD n = 0;
     TOKEN_ELEVATION flag{};
@@ -199,36 +228,53 @@ Elevation System::elevation() const
         || !GetTokenInformation(token.get(), TokenElevationType, &type, sizeof(type), &n)
         || !GetTokenInformation(token.get(), TokenIntegrityLevel, label, sizeof(label), &n)
         || !CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, sid, &sidSize)
-        || !CheckTokenMembership(nullptr, sid, &administrator)) return Elevation::Unknown;
+        || !CheckTokenMembership(nullptr, sid, &administrator)) return judgeElevation(std::nullopt);
     PSID level = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(label)->Label.Sid;
     const DWORD integrity = *GetSidSubAuthority(level, DWORD(*GetSidSubAuthorityCount(level) - 1));
-    // any one of these is enough to refuse
-    if (!flag.TokenIsElevated && !administrator && integrity < SECURITY_MANDATORY_HIGH_RID) return Elevation::Normal;
-    return type == TokenElevationTypeFull ? Elevation::StartedElevated : Elevation::AlwaysElevated;
+    return judgeElevation(RightsSigns{flag.TokenIsElevated != 0, administrator != FALSE, integrity >= SECURITY_MANDATORY_HIGH_RID,
+                                      type == TokenElevationTypeFull});
 }
 
 Inventory System::installed(const QString &app) const { return findInstalled(app); }
 
-QStringList System::openPrograms(const QString &folder) const
+OpenPrograms System::openPrograms(const QString &folder) const
 {
-    if (folder.isEmpty()) return {};
-    const Handle dir(CreateFileW(wide(exact(folder)), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                                 FILE_FLAG_BACKUP_SEMANTICS, nullptr));
-    if (!dir) return {};
-    QString in = finalPath(dir.get());
-    if (in.isEmpty()) return {};
-    if (!in.endsWith(u'\\')) in += u'\\';
-    QStringList found;
+    if (folder.isEmpty()) return {{}, false};
+    bool missing = false;
+    const QString in = realFolder(folder, &missing);
+    if (missing) return {{}, true};                       // nothing can run from a folder that isn't there
     const Handle all(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
     PROCESSENTRY32W e{};
     e.dwSize = sizeof(e);
-    for (BOOL more = all ? Process32FirstW(all.get(), &e) : FALSE; more; more = Process32NextW(all.get(), &e)) {
+    if (in.isEmpty() || !all || !Process32FirstW(all.get(), &e)) return {{}, false};
+    OpenPrograms found;
+    do {
+        // one we may not even ask belongs to Windows or to someone else; this user's own programs can always be asked
         const Handle p(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID));
-        if (p && programOf(p.get()).startsWith(in, Qt::CaseInsensitive)) found << QString::fromWCharArray(e.szExeFile);
-    }
-    found.removeDuplicates();
+        if (p && realProgramOf(p.get()).startsWith(in, Qt::CaseInsensitive)) found.names << QString::fromWCharArray(e.szExeFile);
+    } while (Process32NextW(all.get(), &e));
+    found.known = GetLastError() == ERROR_NO_MORE_FILES;
+    found.names.removeDuplicates();
     return found;
 }
+
+void System::pause(int ms) const { Sleep(DWORD(ms)); }
+
+namespace {
+// Making and removing private folders exclude each other, so that a new one can't be taken for a leftover before it is
+// marked as in use. Held for moments only.
+Handle holdRuns(const QString &data)
+{
+    QDir().mkpath(data + QStringLiteral("/locks"));
+    for (int i = 0; i < 50; ++i) {
+        Handle h(CreateFileW(wide(exact(data + QStringLiteral("/locks/.runs"))), GENERIC_WRITE | DELETE, 0, nullptr, OPEN_ALWAYS,
+                             FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (h) return h;
+        Sleep(100);
+    }
+    return Handle();
+}
+} // namespace
 
 std::unique_ptr<Hold> System::lockApp(const QString &app)
 {
@@ -245,6 +291,8 @@ std::optional<RunFolder> System::makeRunFolder(QString *error)
 {
     const QString runs = m_data + QStringLiteral("/runs");
     QDir().mkpath(runs);
+    const Handle alone = holdRuns(m_data);
+    if (!alone) { *error = QStringLiteral("the manager's folder is busy"); return std::nullopt; }
     const Handle parent = openItself(runs, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE);
     if (!parent || isLink(parent.get())) { *error = QStringLiteral("the manager's folder can't be used"); return std::nullopt; }
     RunFolder f;
@@ -355,13 +403,16 @@ System::Started System::startPaused(const QString &program, const QStringList &a
     return r;
 }
 
-std::unique_ptr<InstallerProcess> System::findProcess(quint32 id, quint64 startTime) const
+std::unique_ptr<InstallerProcess> System::findProcess(quint32 id, quint64 startTime, const QString &folder) const
 {
     // one we may not open belongs to someone else, so the id was used again
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, id);
     if (!h) return nullptr;
     auto p = std::make_unique<RealProcess>(h, nullptr, nullptr, id);
     if (startTime == 0 || p->startTime() != startTime) return nullptr;
+    bool missing = false;
+    const QString in = realFolder(folder, &missing);
+    if (in.isEmpty() || !realProgramOf(h).startsWith(in, Qt::CaseInsensitive)) return nullptr;   // no installer of ours
     return p;
 }
 
@@ -372,18 +423,26 @@ bool System::saveRecord(const QString &app, const QByteArray &json)
     return f.open(QIODevice::WriteOnly) && f.write(json) == json.size() && f.commit();
 }
 
-QHash<QString, QByteArray> System::records() const
+QStringList System::recordedApps() const
 {
-    QHash<QString, QByteArray> all;
-    const QDir dir(m_data + QStringLiteral("/records"));
-    for (const QString &name : dir.entryList({QStringLiteral("*.json")}, QDir::Files)) {
-        const QString app = name.chopped(5);
-        QFile f(dir.filePath(name));
-        if (uninstallKeyFor(app).isEmpty()) continue;
-        all.insert(app, f.open(QIODevice::ReadOnly) ? f.read(1 << 20) : QByteArray());
-    }
-    return all;
+    QStringList apps;
+    for (const QString &name : QDir(m_data + QStringLiteral("/records")).entryList({QStringLiteral("*.json")}, QDir::Files))
+        if (!uninstallKeyFor(name.chopped(5)).isEmpty()) apps << name.chopped(5);
+    return apps;
 }
+
+StoredRecord System::readRecord(const QString &app) const
+{
+    if (uninstallKeyFor(app).isEmpty()) return {};
+    QFile f(m_data + QStringLiteral("/records/%1.json").arg(app));
+    if (!f.exists()) return {};
+    if (!f.open(QIODevice::ReadOnly)) return {StoredRecord::Unreadable, {}};
+    const QByteArray bytes = f.read(1 << 20);
+    if (f.error() != QFileDevice::NoError) return {StoredRecord::Unreadable, {}};
+    return {StoredRecord::Read, bytes};
+}
+
+QString System::runFolderPath(const QString &name) const { return m_data + QStringLiteral("/runs/") + name; }
 
 void System::removeRecord(const QString &app)
 {
@@ -398,7 +457,9 @@ QStringList System::runFolders() const
 void System::removeRunFolder(const QString &name)
 {
     if (!isRunFolderName(name)) return;
-    const QString runs = m_data + QStringLiteral("/runs"), path = runs + u'/' + name;
+    const QString runs = m_data + QStringLiteral("/runs"), path = runFolderPath(name);
+    const Handle alone = holdRuns(m_data);
+    if (!alone) return;
     {
         const Handle parent = openItself(runs, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE);
         const Handle dir = openItself(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE);
@@ -407,6 +468,7 @@ void System::removeRunFolder(const QString &name)
         const Handle mine(CreateFileW(wide(exact(marker)), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!mine && GetLastError() != ERROR_FILE_NOT_FOUND) return;          // someone holds it
     }
+    if (!openPrograms(path).none()) return;
     deleteTree(path);
 }
 

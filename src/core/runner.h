@@ -24,6 +24,7 @@ enum class Refusal {
     CantReadInstalled,   // Windows' list of installed apps couldn't be read
     InstalledForAll,     // it is there for all users already
     AppIsOpen,           // detail: which programs
+    CantTellIfOpen,      // Windows couldn't say whether it is open
     Older,               // older than what is installed, or that can't be told
     FolderFailed,        // the private folder, or the copy into it
     CheckFailed,         // detail: why the file was refused
@@ -55,7 +56,7 @@ public:
     PreparedInstall(PreparedInstall &&) noexcept;
     PreparedInstall &operator=(PreparedInstall &&) = delete;
     PreparedInstall(const PreparedInstall &) = delete;
-    ~PreparedInstall();                       // lets go of everything and deletes the private folder
+    ~PreparedInstall();                       // deletes the private folder, then lets go of the app
 
     const QString &app() const { return m_app; }
     const QString &version() const { return m_version; }
@@ -64,6 +65,7 @@ public:
 
 private:
     explicit PreparedInstall(System &system) : m_system(&system) {}
+    void removeFolder();
     friend std::variant<PreparedInstall, Refused> prepare(System &, const InstallRequest &);
     friend struct Runner;
 
@@ -80,10 +82,11 @@ enum class Result {
     Installed,
     InstalledRestartNeeded,
     RestartFirst,            // nothing installed: Windows needs a restart before it can be
+    SeemsInstalled,          // it is there, but how the installer ended isn't known: offer to repair
     NotInstalled,            // the installer finished, but the app isn't there as expected
     InstalledForAllUsers,    // not what was asked for: say so, and how to undo it
     Failed,                  // the installer says so, with its exit code
-    CantCheck,               // it ended, but the result couldn't be read
+    CantCheck,               // the result can't be told: an unreadable list or record, or it can't be seen to have ended
     Interrupted,             // after a crash: not there as expected; offer to install again
 };
 struct Outcome {

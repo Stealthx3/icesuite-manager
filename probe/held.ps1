@@ -53,14 +53,15 @@ public static class Limited {
   [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
   [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
   static void Check(bool ok, string what) { if (!ok) throw new Exception(what + " error " + Marshal.GetLastWin32Error()); }
-  public static uint Run(string cmd, uint ms) {
+  [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out uint c);
+  public static string Run(string cmd, string desktop, uint ms) {
     IntPtr t, n, sid; Check(OpenProcessToken(GetCurrentProcess(), 0xF01FF, out t), "open");
     Check(CreateRestrictedToken(t, 4 /* LUA_TOKEN */, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out n), "restrict");
     Check(ConvertStringSidToSid("S-1-16-8192", out sid), "sid");
     var a = new SA { sid = sid, attr = 0x20 }; Check(SetTokenInformation(n, 25, ref a, Marshal.SizeOf(a)), "integrity");
-    var si = new SI(); si.cb = Marshal.SizeOf(si); PI pi;
+    var si = new SI(); si.cb = Marshal.SizeOf(si); si.desktop = desktop; PI pi;
     Check(CreateProcessAsUser(n, null, new StringBuilder(cmd), IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, "C:\\", ref si, out pi), "start");
-    return WaitForSingleObject(pi.p, ms);
+    uint w = WaitForSingleObject(pi.p, ms), c; GetExitCodeProcess(pi.p, out c); return "wait " + w + ", exit 0x" + c.ToString("X");
   }
 }
 "@
@@ -68,7 +69,12 @@ icacls $w /grant "*S-1-5-32-545:(OI)(CI)M" /T | Out-Null
 "RESULT ##### filtered token, medium integrity"
 '& C:\probe\task.ps1 *> C:\probe\out.txt' | Set-Content C:\probe\outer.ps1
 $cmd = '"' + (Get-Command pwsh).Source + '" -NoProfile -ExecutionPolicy Bypass -File C:\probe\outer.ps1'
-try { $r = [Limited]::Run($cmd, 200000); "RESULT wait: $r" } catch { "RESULT $_" }
-Get-Content $w\out.txt -ErrorAction SilentlyContinue | ForEach-Object { "RESULT   $_" }
+foreach ($d in $null, "winsta0\default", "") {
+  Remove-Item $w\out.txt -ErrorAction SilentlyContinue
+  "RESULT ## desktop '$d'"
+  try { "RESULT cmd: $([Limited]::Run('cmd.exe /c whoami /groups > C:\probe\cmd.txt 2>&1', $d, 20000))"; Get-Content $w\cmd.txt -ErrorAction SilentlyContinue | Select-String "544|Label" | ForEach-Object { "RESULT   $_" } } catch { "RESULT $_" }
+  try { "RESULT pwsh: $([Limited]::Run($cmd, $d, 200000))" } catch { "RESULT $_" }
+  if (Test-Path $w\out.txt) { Get-Content $w\out.txt | ForEach-Object { "RESULT   $_" }; break }
+}
 $k = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"; $v = Get-ItemProperty $k
 "RESULT UAC: EnableLUA $($v.EnableLUA), admin prompt $($v.ConsentPromptBehaviorAdmin), user prompt $($v.ConsentPromptBehaviorUser), secure desktop $($v.PromptOnSecureDesktop)"

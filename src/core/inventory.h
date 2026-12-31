@@ -22,7 +22,11 @@ struct InstalledApp {
     QString uninstallCommand;
     quint64 changed = 0;           // when the entry last changed; only good for telling "changed" from "not changed"
 
-    bool operator==(const InstalledApp &) const = default;
+    friend bool operator==(const InstalledApp &a, const InstalledApp &b)
+    {
+        return a.scope == b.scope && a.in32BitList == b.in32BitList && a.name == b.name && a.version == b.version
+            && a.location == b.location && a.uninstallCommand == b.uninstallCommand && a.changed == b.changed;
+    }
 };
 
 struct Inventory {

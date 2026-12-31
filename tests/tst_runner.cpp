@@ -69,6 +69,8 @@ struct World {
     quint32 exitCode = 0;
     std::function<void(World &)> installs;       // what the installer does while it is waited for
     int timeouts = 0;                            // how often waiting runs out of patience first
+    int secondProgram = 0;                       // how often something is still seen running from the private folder
+    std::function<void(World &)> secondEnds;     // what it does at its end
     bool waitFails = false;
 };
 struct Crash {};
@@ -111,7 +113,21 @@ public:
 
     Elevation elevation() const override { return answer; }
     Inventory installed(const QString &) const override { return world.entries; }
-    QStringList openPrograms(const QString &) const override { return open; }
+    QStringList openPrograms(const QString &folder) const override
+    {
+        if (!folder.contains(QStringLiteral("/runs/run-"))) return open;
+        if (world.secondProgram <= 0) return {};
+        if (--world.secondProgram == 0 && world.secondEnds) world.secondEnds(world);
+        return QStringList{QStringLiteral("setup.tmp")};
+    }
+    std::function<void()> whenLocked;            // what another manager did just before we got the lock
+    std::unique_ptr<Hold> lockApp(const QString &app) override
+    {
+        auto lock = System::lockApp(app);
+        if (lock && whenLocked) whenLocked();
+        return lock;
+    }
+    bool lockedWhenRecordWent = false;
     Product product(const QString &) const override { return {fileName, fileVersion}; }
     Started startPaused(const QString &, const QStringList &arguments, const QString &) override
     {
@@ -130,7 +146,12 @@ public:
     }
     bool saveRecord(const QString &app, const QByteArray &json) override { return !recordFails && System::saveRecord(app, json); }
     // a crashed program cleans nothing up, whatever its destructors would like
-    void removeRecord(const QString &app) override { if (!m_crashed) System::removeRecord(app); }
+    void removeRecord(const QString &app) override
+    {
+        if (m_crashed) return;
+        lockedWhenRecordWent = !System::lockApp(app);
+        System::removeRecord(app);
+    }
     void removeRunFolder(const QString &name) override { if (!m_crashed) System::removeRunFolder(name); }
     void reached(Point p) override { if (crashAt == p) { m_crashed = true; throw Crash(); } }
 
@@ -462,6 +483,71 @@ private slots:
         QVERIFY(next.records().isEmpty());
         QVERIFY(recover(next).empty());
         QVERIFY(!refusal(prepare(next, request)));                        // the same version again: a repair
+    }
+
+    // Leaves what a manager leaves that crashed while its installer goes on.
+    void crashDuringInstall(World &w)
+    {
+        TestSystem s(data(), w);
+        s.crashAt = System::Point::LetGo;
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        QVERIFY(!refusal(p));
+        try { (void)run(s, std::move(std::get<PreparedInstall>(p))); } catch (const Crash &) { return; }
+        QFAIL("it didn't crash");
+    }
+
+    void aDamagedRecordDoesntCostARunningInstallerItsFolder()
+    {
+        World w;
+        crashDuringInstall(w);
+        w.secondProgram = 1000;                                           // the installer goes on
+        TestSystem s(data(), w);
+        QVERIFY(s.saveRecord(kApp, "{ damaged"));
+        (void)recover(s);
+        QCOMPARE(s.runFolders().size(), qsizetype(1));
+        QCOMPARE(s.records().size(), qsizetype(1));                       // without it, the folder would be a mere leftover
+        w.secondProgram = 0;
+        const auto outcomes = recover(s);
+        QCOMPARE(outcomes.size(), size_t(1));
+        QCOMPARE(int(outcomes[0].result), int(Result::CantCheck));
+        QVERIFY(s.runFolders().isEmpty() && s.records().isEmpty());
+    }
+
+    void anInstallIsOverWhenNothingOfItRuns()
+    {
+        World w;                                                          // someone ends the first program; the second goes on
+        w.installs = [](World &x) { x.exitCode = 1; x.secondProgram = 3; };
+        w.secondEnds = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
+        TestSystem s(data(), w);
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        QVERIFY(!refusal(p));
+        const auto r = run(s, std::move(std::get<PreparedInstall>(p)));
+        QVERIFY(std::holds_alternative<Outcome>(r));
+        QCOMPARE(w.secondProgram, 0);                                     // it waited for the second
+        QVERIFY(std::get<Outcome>(r).result != Result::Failed);
+        QVERIFY(s.runFolders().isEmpty() && s.records().isEmpty());
+    }
+
+    void theRecordGoesBeforeTheLock()
+    {
+        World w;
+        w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
+        TestSystem s(data(), w);
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        QVERIFY(!refusal(p));
+        (void)run(s, std::move(std::get<PreparedInstall>(p)));
+        QVERIFY(s.records().isEmpty());
+        QVERIFY(s.lockedWhenRecordWent);
+    }
+
+    void aRecordAnotherManagerFinishedIsNotJudgedAgain()
+    {
+        World w;
+        crashDuringInstall(w);
+        w.processAlive = false;
+        TestSystem s(data(), w), other(data(), w);
+        s.whenLocked = [&] { other.System::removeRecord(kApp); };
+        QVERIFY(recover(s).empty());
     }
 
     void recoveringDoesNothingAsAdministrator()

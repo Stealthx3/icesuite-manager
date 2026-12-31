@@ -51,7 +51,7 @@ jobs:
           $env:ICESUITE_TEST_SIGNED_FILE = "$env:QT_ROOT\bin\Qt6Core.dll"   # a validly signed file from another publisher
           $env:ICESUITE_TEST_MAY_CHANGE_TRUST = "1"   # this runner is thrown away: a test may edit its certificate lists
           $env:ICESUITE_TEST_MAY_CHANGE_SYSTEM = "1"  # and add made-up entries to the list of installed apps
-          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error --timeout 240
           $code = $LASTEXITCODE
           Get-ChildItem build\test-results\*.txt | Get-Content   # every test's own results, passed or failed
           if ($code) { throw "tests failed" }

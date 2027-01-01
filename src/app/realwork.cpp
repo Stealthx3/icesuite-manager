@@ -6,20 +6,43 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QTimer>
 #include <QUrl>
 
+#include <utility>
+
 using namespace icesuite;
 
-namespace { constexpr int kKeepDownloadsDays = 7; }
+namespace {
+constexpr int kKeepDownloadsDays = 7;
+bool isLink(const QString &path) { const QFileInfo f(path); return f.isSymLink() || f.isJunction(); }
+// As fetch() names them. Anything else in the folder isn't ours.
+bool isOurs(const QString &name)
+{
+    static const QRegularExpression ours(QStringLiteral("\\A[a-z0-9][a-z0-9-]{0,59}-[0-9a-f]{32}\\.exe(\\.partial)?\\z"));
+    return ours.match(name).hasMatch();
+}
+}
 
 RealWork::RealWork(System &system, QNetworkAccessManager *nam, const QString &dataFolder)
     : m_system(system), m_nam(nam), m_downloads(QDir(dataFolder).filePath(QStringLiteral("downloads")))
 {
-    // what was never finished or never installed. Newer ones may be resumed, or another manager's
+}
+
+// Never as administrator, and never through a link: it could lead to anything.
+bool RealWork::mayDelete() const
+{
+    return m_system.elevation() == Elevation::Normal && !isLink(m_downloads) && !isLink(QFileInfo(m_downloads).absolutePath());
+}
+
+// What was never finished or never installed. Newer ones may be resumed, or another manager's.
+void RealWork::tidyOnce()
+{
+    if (std::exchange(m_tidied, true) || !mayDelete()) return;
     const QDateTime old = QDateTime::currentDateTime().addDays(-kKeepDownloadsDays);
-    for (const QFileInfo &f : QDir(m_downloads).entryInfoList({QStringLiteral("*.exe"), QStringLiteral("*.exe") + Downloader::partialSuffix()}, QDir::Files))
-        if (f.lastModified() < old) QFile::remove(f.filePath());
+    for (const QFileInfo &f : QDir(m_downloads).entryInfoList(QDir::Files))
+        if (isOurs(f.fileName()) && !f.isSymLink() && f.lastModified() < old) QFile::remove(f.filePath());
 }
 
 Work::Done RealWork::install(const InstallRequest &request, const std::function<void()> &stillRunning)
@@ -45,6 +68,11 @@ void RealWork::fetch(const InstallRequest &request, std::function<void(qint64)> 
         QTimer::singleShot(0, this, [done] { done({}, QStringLiteral("the channel gives it a name that can't be used")); });
         return;
     }
+    if (m_system.elevation() != Elevation::Normal) {       // the window refused already; this is the last place before the disk
+        QTimer::singleShot(0, this, [done] { done({}, QStringLiteral("IceSuite Manager runs as administrator")); });
+        return;
+    }
+    tidyOnce();
     // Named after the app and the checksum, so that a part of another version is never resumed. prepare() checks the file,
     // whatever is found here.
     const QString name = request.app.left(60) + u'-' + QString::fromLatin1(request.installer.sha256.toHex().left(32)) + QStringLiteral(".exe");
@@ -71,7 +99,7 @@ void RealWork::stopFetching(const QString &app)
 
 void RealWork::discard(const QString &path)
 {
-    if (QFileInfo(path).absolutePath() == QFileInfo(m_downloads).absoluteFilePath()) QFile::remove(path);
+    if (QFileInfo(path).absolutePath() == QFileInfo(m_downloads).absoluteFilePath() && isOurs(QFileInfo(path).fileName()) && mayDelete()) QFile::remove(path);
 }
 
 void RealWork::openWindowsList() { QDesktopServices::openUrl(QUrl(QStringLiteral("ms-settings:appsfeatures"))); }

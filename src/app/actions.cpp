@@ -160,7 +160,7 @@ void Actions::ask(const QString &app, Install what)
     if (!request) { say(app, nothingOffered(m_offers.name(app), m_offers.listing(app))); return; }
     a.install = *request;
     a.install.personWantsRepair = repair;
-    say(app, askToInstall(what, m_offers.name(app), request->release.version, installed, request->release.isSigned));
+    say(app, askToInstall(what, m_offers.name(app), request->release.version, installed, request->release.isSigned, m_offers.oldSince ? m_offers.oldSince() : QString()));
 }
 
 void Actions::askRemove(const QString &app)
@@ -200,11 +200,11 @@ void Actions::choose(const QString &app, int number, int choice)
         break;
     case Choice::TryAgain:
         if (!a.removing) {
-            // What the channel lists now, which may have been put right since. The yes was for that version only; and what an
+            // What the channel lists now, which may have been put right since. The yes was for that version only, signed or not as the question said; and what an
             // earlier run began had none here.
             const bool repair = a.install.personWantsRepair;
             const auto now = m_offers.request(app, repair ? a.install.release.version : QString());
-            if (a.install.app.isEmpty() || !now || now->release.version != a.install.release.version) {
+            if (a.install.app.isEmpty() || !now || now->release.version != a.install.release.version || now->release.isSigned != a.install.release.isSigned) {
                 if (repair) ask(app, a.repairToRemove ? Install::RepairToRemove : Install::Repair);
                 else askInstall(app);
                 return;

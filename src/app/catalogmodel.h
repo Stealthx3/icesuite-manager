@@ -33,6 +33,7 @@ public:
     QString channel() const { return m_client->channel().name; }
     QString sourceNotice() const;
     QString oldNotice() const;
+    QString oldSince() const;                    // as Offers wants it
 
     Q_INVOKABLE void refresh();
     icesuite::Inventory installed(const QString &app) const { return m_installed.value(app); }
@@ -49,12 +50,16 @@ signals:
 private:
     void setStatus(const QString &s);
     void allChanged();
+    void updateRows();
+    const icesuite::IndexEntry *entryOf(const QString &app) const;         // nothing when the channel's list doesn't have it
     void readInstalled(const QString &app);
     QString actionFor(const QString &app) const;
     QString installedText(const QString &app, const QString &offeredVersion) const;
     icesuite::FeedClient *m_client;
     QString m_status;
     bool m_failed = false;
-    QStringList m_rows;                                // the apps' ids, as the window has them
+    // The apps' ids, as the window has them: the channel's, then those that Windows lists for this user and the channel doesn't.
+    QStringList m_rows;
+    QHash<QString, QString> m_names;                   // as Windows lists them
     QHash<QString, icesuite::Inventory> m_installed;   // read again with every refresh
 };

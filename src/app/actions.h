@@ -21,6 +21,7 @@ struct Offers {
     std::function<QString(const QString &app)> name;              // its name; the id when nothing is known about it
     std::function<icesuite::Inventory(const QString &app)> installed;
     std::function<Listing(const QString &app)> listing;           // why there may be nothing to request
+    std::function<QString()> oldSince;                            // when the list arrived, if it couldn't be refreshed since; else empty
 };
 
 // The messages, the newest first. Only the one that changes is rebuilt, so that the keyboard stays where it is in the others.

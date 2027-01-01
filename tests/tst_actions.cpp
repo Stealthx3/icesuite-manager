@@ -5,8 +5,10 @@
 #include "fakework.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
@@ -57,10 +59,12 @@ struct Window {
     Inventory now;
     QStringList versions{QStringLiteral("1.0.0")};       // on the channel, the newest first
     QByteArray checksum{"old"};
+    bool isSigned = false;
     Actions actions{work, {[this](const QString &app, const QString &version) -> std::optional<InstallRequest> {
                                if (versions.isEmpty()) return std::nullopt;
                                InstallRequest r = requestFor(app, versions.contains(version) ? version : versions.first());
                                r.installer.sha256 = checksum;
+                               r.release.isSigned = isSigned;
                                return r;
                            },
                            [](const QString &app) { return app == kApp ? QStringLiteral("Live Test") : app; },
@@ -407,6 +411,57 @@ private slots:
         QCOMPARE(w.asked.last().app, kApp);
     }
 
+    // Only what the manager put there itself, only with normal rights, and never through a link.
+    void oldDownloadsGoWhenTheWorkBegins()
+    {
+        const QString hex(32, u'a'), ours = QStringLiteral("icesuite-old-%1.exe").arg(hex), part = ours + QStringLiteral(".partial"), mine = QStringLiteral("setup.exe"),
+                      fresh = QStringLiteral("icesuite-new-%1.exe").arg(hex);
+        const auto fill = [&](const QString &folder) {
+            bool ok = QDir().mkpath(folder);
+            for (const QString &name : {ours, part, mine, fresh}) {
+                QFile f(QDir(folder).filePath(name));
+                ok = ok && f.open(QIODevice::WriteOnly) && f.write("x") == 1;
+                if (name != fresh) ok = ok && f.setFileTime(QDateTime::currentDateTime().addDays(-30), QFileDevice::FileModificationTime);
+            }
+            return ok;
+        };
+        const auto names = [](const QString &folder) { return QDir(folder).entryList(QDir::Files, QDir::Name); };
+        const QUrl url(QStringLiteral("https://github.com/Stealthx3/icesuite-test/releases/download/x/a.exe"));
+        InstallRequest r = requestFor(kApp, QStringLiteral("1.0.0"));
+        r.installer.url = url;
+        r.installer.sha256 = QCryptographicHash::hash("a", QCryptographicHash::Sha256);
+        r.channel = testChannel();
+        const auto fetched = [&](RealWork &work) {
+            bool done = false;
+            work.fetch(r, [](qint64) {}, [&](const QString &, const QString &) { done = true; });
+            return QTest::qWaitFor([&] { return done; });
+        };
+        QTemporaryDir data, linked, elsewhere;
+        const QString downloads = data.filePath(QStringLiteral("downloads"));
+        QVERIFY(fill(downloads) && fill(elsewhere.path()));
+        FakeNetwork network(url, QByteArray(100, 'a'));
+        {
+            struct Elevated : LiveSystem { using LiveSystem::LiveSystem; Elevation elevation() const override { return Elevation::StartedElevated; } } system(data.path());
+            RealWork work(system, &network, data.path());
+            QVERIFY(fetched(work));
+            QCOMPARE(names(downloads).size(), 4);        // as they were, and nothing new
+        }
+        LiveSystem system(data.path());
+        RealWork work(system, &network, data.path());
+        QCOMPARE(names(downloads).size(), 4);            // not before there is work
+        QVERIFY(fetched(work));
+        QVERIFY(!names(downloads).contains(ours) && !names(downloads).contains(part));
+        QVERIFY(names(downloads).contains(mine) && names(downloads).contains(fresh));
+
+        const QString link = linked.filePath(QStringLiteral("downloads"));
+        QCOMPARE(QProcess::execute(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"), QDir::toNativeSeparators(link), QDir::toNativeSeparators(elsewhere.path())}), 0);
+        LiveSystem there(linked.path());
+        RealWork through(there, &network, linked.path());
+        QVERIFY(fetched(through));
+        QVERIFY(names(elsewhere.path()).contains(ours) && names(elsewhere.path()).contains(part));
+        QVERIFY(QDir().rmdir(link));                     // the link, not what it leads to
+    }
+
     void downloadsAreKeptUntilTheyAreDiscarded()
     {
         QTemporaryDir data;
@@ -575,6 +630,22 @@ private slots:
         w.choose(Choice::TryAgain);                      // nobody has said yes to that one
         QVERIFY(w.quiet() && w.work.calls().isEmpty());
         QVERIFY(offers(w.message(), Choice::Start) && w.message().text.contains(QStringLiteral("1.1.0")));
+    }
+
+    void tryingAgainAsksWhenItIsNoLongerSigned()
+    {
+        Window w;
+        w.isSigned = true;
+        w.answers = {no(Refusal::CheckFailed)};
+        w.actions.askInstall(kApp);
+        QVERIFY(!w.message().text.contains(QStringLiteral("isn't signed")));
+        w.choose(Choice::Start);
+        QTRY_VERIFY(offers(w.message(), Choice::TryAgain));
+        w.isSigned = false;
+        w.work.clear();
+        w.choose(Choice::TryAgain);
+        QVERIFY(w.quiet() && w.work.calls().isEmpty());
+        QVERIFY(offers(w.message(), Choice::Start) && w.message().text.contains(QStringLiteral("isn't signed")));
     }
 
     void aRepairTriedAgainStaysARepair()

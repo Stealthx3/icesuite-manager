@@ -52,7 +52,8 @@ int main(int argc, char *argv[])
     Actions actions(work, {[&catalog](const QString &app, const QString &version) { return catalog.requestFor(app, version); },
                            [&catalog](const QString &app) { return catalog.nameOf(app); },
                            [&catalog](const QString &app) { return catalog.installed(app); },
-                           [&catalog](const QString &app) { return catalog.listing(app); }});
+                           [&catalog](const QString &app) { return catalog.listing(app); },
+                           [&] { return catalog.oldSince(); }});
     QObject::connect(&actions, &Actions::installedChanged, &catalog, &CatalogModel::lookAgain);
 
     QQmlApplicationEngine engine;
@@ -91,7 +92,7 @@ int main(int argc, char *argv[])
                 if (!inv.isKnown()) text += "installed: " + app.toUtf8() + " unknown, " + inv.error.toUtf8() + '\n';
             }
             for (const QString &p : client.problems()) text += "problem: " + p.toUtf8() + '\n';
-            write(text, catalog.rowCount() > 0 && !engine.rootObjects().isEmpty() ? 0 : 2);
+            write(text, !client.index().apps.isEmpty() && !engine.rootObjects().isEmpty() ? 0 : 2);
         });
         QObject::connect(&client, &icesuite::FeedClient::failed, &app,
                          [write](const QString &m) { write("failed: " + m.toUtf8() + '\n', 2); });

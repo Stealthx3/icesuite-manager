@@ -103,6 +103,15 @@ private slots:
         QVERIFY(inv.entries.isEmpty());
     }
 
+    void everyAppOfOursForThisUserIsFound()
+    {
+        const QString app = QStringLiteral("made-up-") + QUuid::createUuid().toString(QUuid::Id128);
+        QVERIFY(!installedForUser().contains(app));
+        Entry e(app, HKEY_CURRENT_USER, KEY_WOW64_64KEY);
+        QCOMPARE(installedForUser().count(app), 1);
+        for (const QString &found : installedForUser()) QVERIFY(!uninstallKeyFor(found).isEmpty());
+    }
+
     void anAppForThisUserIsFoundOnce()
     {
         const QString app = madeUpApp();

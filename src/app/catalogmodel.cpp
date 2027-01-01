@@ -1,8 +1,10 @@
 #include "catalogmodel.h"
 
+#include <QDateTime>
+#include <QLocale>
 #include <QSysInfo>
 
-#include <algorithm>
+#include <utility>
 
 using namespace icesuite;
 
@@ -17,21 +19,11 @@ QString machineArch()
 CatalogModel::CatalogModel(FeedClient *client, QObject *parent) : QAbstractListModel(parent), m_client(client)
 {
     connect(client, &FeedClient::indexLoaded, this, [this] {
-        QStringList rows;
-        for (const IndexEntry &e : m_client->index().apps) rows << e.app;
-        const bool same = rows == m_rows;              // then the rows stay, and the keyboard in them
-        if (!same) beginResetModel();
-        m_rows = rows;
-        m_installed.clear();
-        for (const QString &app : rows) readInstalled(app);
-        if (same) allChanged();
-        else endResetModel();
+        updateRows();
         emit statusChanged();
     });
     connect(client, &FeedClient::feedLoaded, this, [this](const QString &app) {
-        const auto &apps = m_client->index().apps;
-        for (int i = 0; i < apps.size(); ++i)
-            if (apps[i].app == app) emit dataChanged(index(i), index(i));
+        if (const int i = int(m_rows.indexOf(app)); i >= 0) emit dataChanged(index(i), index(i));
     });
     connect(client, &FeedClient::finished, this, [this] {
         emit busyChanged();
@@ -53,27 +45,66 @@ void CatalogModel::allChanged()
     if (!m_rows.isEmpty()) emit dataChanged(index(0), index(int(m_rows.size()) - 1));
 }
 
+// Row by row, so that the rows that stay aren't made anew, and the keyboard stays in them.
+void CatalogModel::updateRows()
+{
+    static const QString thisManager = QStringLiteral("icesuite-manager");       // it can't remove itself
+    QStringList rows;
+    for (const IndexEntry &e : m_client->index().apps)
+        if (!rows.contains(e.app)) rows << e.app;
+    for (const QString &app : installedForUser())
+        if (!rows.contains(app) && app != thisManager) rows << app;
+    m_installed.clear();
+    for (const QString &app : std::as_const(rows)) readInstalled(app);
+    for (int i = int(m_rows.size()) - 1; i >= 0; --i) {
+        if (rows.contains(m_rows[i])) continue;
+        beginRemoveRows({}, i, i);
+        m_rows.removeAt(i);
+        endRemoveRows();
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        const int from = int(m_rows.indexOf(rows[i]));
+        if (from == i) continue;
+        if (from < 0) {
+            beginInsertRows({}, i, i);
+            m_rows.insert(i, rows[i]);
+            endInsertRows();
+        } else {
+            beginMoveRows({}, from, from, {}, i);      // always from below: those above are in place
+            m_rows.move(from, i);
+            endMoveRows();
+        }
+    }
+    allChanged();
+}
+
+const IndexEntry *CatalogModel::entryOf(const QString &app) const
+{
+    for (const IndexEntry &e : m_client->index().apps)
+        if (e.app == app) return &e;
+    return nullptr;
+}
+
 void CatalogModel::readInstalled(const QString &app)
 {
-    m_installed.insert(app, findInstalled(app));
+    const Inventory now = findInstalled(app);
+    if (!now.entries.isEmpty() && !now.entries.first().name.trimmed().isEmpty()) m_names.insert(app, now.entries.first().name.trimmed().left(100));
+    m_installed.insert(app, now);
 }
 
 void CatalogModel::lookAgain(const QString &app)
 {
-    const auto &apps = m_client->index().apps;
-    for (int i = 0; i < apps.size(); ++i) {
-        if (apps[i].app != app) continue;
-        readInstalled(app);
-        emit dataChanged(index(i), index(i));
-    }
+    const int i = int(m_rows.indexOf(app));
+    if (i < 0) return;
+    readInstalled(app);                      // its row stays until the next refresh, also when the app is gone
+    emit dataChanged(index(i), index(i));
 }
 
 QString CatalogModel::nameOf(const QString &app) const
 {
     if (const auto it = m_client->feeds().constFind(app); it != m_client->feeds().cend() && !it->name.isEmpty()) return it->name;
-    for (const IndexEntry &e : m_client->index().apps)
-        if (e.app == app && !e.name.isEmpty()) return e.name;
-    return app;
+    if (const IndexEntry *e = entryOf(app); e && !e->name.isEmpty()) return e->name;
+    return m_names.value(app, app);
 }
 
 std::optional<InstallRequest> CatalogModel::requestFor(const QString &app, const QString &version) const
@@ -102,9 +133,7 @@ Listing CatalogModel::listing(const QString &app) const
 {
     if (m_client->feeds().contains(app)) return Listing::Known;
     if (m_client->isBusy()) return Listing::Loading;
-    const auto &apps = m_client->index().apps;
-    const bool listed = std::any_of(apps.begin(), apps.end(), [&](const IndexEntry &e) { return e.app == app; });
-    return m_failed || listed ? Listing::Unreachable : Listing::Known;       // listed, but its own part couldn't be read
+    return m_failed || entryOf(app) ? Listing::Unreachable : Listing::Known;       // listed, but its own part couldn't be read
 }
 
 QString CatalogModel::actionFor(const QString &app) const
@@ -153,15 +182,22 @@ QString CatalogModel::sourceNotice() const
 
 QString CatalogModel::oldNotice() const
 {
-    return m_client->isOld() ? tr("The channel's list couldn't be loaded. This is the one from before, and may be out of date. Removing apps works without it.") : QString();
+    if (m_client->isOld()) return tr("This list is from %1 and couldn't be refreshed. It may be out of date. Removing apps works without it.").arg(oldSince());
+    return m_failed && !m_rows.isEmpty() ? tr("The channel's list couldn't be loaded. Apps that are installed for you can still be removed.") : QString();
+}
+
+QString CatalogModel::oldSince() const
+{
+    if (!m_client->isOld()) return {};
+    const QDateTime at = m_client->loadedAt();
+    return at.date() == QDate::currentDate() ? at.toString(QStringLiteral("HH:mm")) : QLocale().toString(at, QLocale::ShortFormat);
 }
 
 void CatalogModel::refresh()
 {
     m_failed = false;
     m_client->refresh();                     // the rows stay until a new list is there
-    for (const QString &app : std::as_const(m_rows)) readInstalled(app);
-    allChanged();
+    updateRows();
     emit busyChanged();
     setStatus(tr("Loading the channel's apps…"));
 }
@@ -175,35 +211,37 @@ void CatalogModel::setStatus(const QString &s)
 
 int CatalogModel::rowCount(const QModelIndex &parent) const
 {
-    return parent.isValid() ? 0 : int(m_client->index().apps.size());
+    return parent.isValid() ? 0 : int(m_rows.size());
 }
 
 QVariant CatalogModel::data(const QModelIndex &index, int role) const
 {
-    const auto &apps = m_client->index().apps;
-    if (!index.isValid() || index.row() >= apps.size()) return {};
-    const IndexEntry &e = apps[index.row()];
-    const auto it = m_client->feeds().constFind(e.app);
+    if (!index.isValid() || index.row() >= m_rows.size()) return {};
+    const QString app = m_rows[index.row()];
+    const IndexEntry *e = entryOf(app);
+    const auto it = m_client->feeds().constFind(app);
     const AppFeed *feed = it == m_client->feeds().cend() ? nullptr : &*it;
     const qsizetype rel = feed ? selectRelease(*feed, QStringLiteral(ICESUITE_MANAGER_VERSION), machineArch()) : -1;
     switch (role) {
-    case AppRole: return e.app;
-    case NameRole: return feed ? feed->name : e.name;
-    case SummaryRole: return e.summary;
-    case VersionRole: return rel >= 0 ? feed->releases[rel].version : e.version;
+    case AppRole: return app;
+    case NameRole: return nameOf(app);
+    case SummaryRole: return e ? e->summary : QString();
+    case VersionRole: return rel >= 0 ? feed->releases[rel].version : e ? e->version : QString();
     case InstallableRole: {
         if (rel < 0) return false;
         const Installer *in = selectInstaller(feed->releases[rel], machineArch());
         return in && in->isInstallable();
     }
-    case ActionRole: return actionFor(e.app);
+    case ActionRole: return actionFor(app);
     case RemovableRole: {
-        const Inventory now = installed(e.app);
+        const Inventory now = installed(app);
         return now.isKnown() && now.entries.size() == 1 && now.entries.first().scope == Scope::User;
     }
-    case InstalledRole: return installedText(e.app, rel >= 0 ? feed->releases[rel].version : QString());
+    case InstalledRole: return installedText(app, rel >= 0 ? feed->releases[rel].version : QString());
     case NoteRole:
-        if (!feed) return m_client->isBusy() ? tr("Loading…") : tr("Its details couldn't be loaded");
+        if (!feed && m_client->isBusy()) return tr("Loading…");
+        if (!e) return m_failed && !m_client->isOld() ? tr("Updates and repairs need the channel's list") : tr("It isn't on the channel, so it can't be updated or repaired here");
+        if (!feed) return tr("Its details couldn't be loaded");
         if (rel < 0) return tr("No release this manager can install on this machine");
         return QString();      // not {}: the window would keep the text from before
     }

@@ -4,6 +4,7 @@
 
 #include "feed.h"
 
+#include <QDateTime>
 #include <QHash>
 #include <functional>
 #include <QObject>
@@ -30,6 +31,8 @@ public:
 
     bool isOld() const { return m_old; }     // the last refresh failed: what is here came with an earlier one
 
+    QDateTime loadedAt() const { return m_loadedAt; }      // when the list arrived, by this PC's clock
+
     const ChannelIndex &index() const { return m_index; }
     const QHash<QString, AppFeed> &feeds() const { return m_feeds; }
     const QStringList &problems() const { return m_problems; }
@@ -55,6 +58,7 @@ private:
     QStringList m_problems;
     int m_pending = 0;
     bool m_old = false;
+    QDateTime m_loadedAt;
     quint64 m_generation = 0;                // replies from an older refresh are ignored
 };
 

@@ -43,7 +43,7 @@ public:
 class RealWork : public QObject, public Work
 {
 public:
-    // Keeps its downloads, records and private folders in `dataFolder`.
+    // Keeps its downloads, records and private folders in `dataFolder`. Touches nothing there before the first fetch().
     RealWork(icesuite::System &system, QNetworkAccessManager *nam, const QString &dataFolder);
 
     Done install(const icesuite::InstallRequest &request, const std::function<void()> &stillRunning) override;
@@ -61,8 +61,12 @@ public:
     void openFolder(const QString &folder) override;
 
 private:
+    bool mayDelete() const;
+    void tidyOnce();
+
     icesuite::System &m_system;
     QNetworkAccessManager *m_nam;
     QString m_downloads;
+    bool m_tidied = false;
     QHash<QString, QPointer<QObject>> m_fetching;                // by app
 };

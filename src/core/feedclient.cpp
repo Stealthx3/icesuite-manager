@@ -123,6 +123,7 @@ void FeedClient::onIndex(QNetworkReply *reply, const QByteArray &body)
         return;
     }
     m_index = parsed.value;
+    m_loadedAt = QDateTime::currentDateTime();
     m_feeds.clear();
     m_old = false;
     emit indexLoaded();

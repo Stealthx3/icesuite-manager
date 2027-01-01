@@ -35,6 +35,8 @@ struct Inventory {
 };
 
 Inventory findInstalled(const QString &app);
+// Every app of ours that Windows lists for this user, by the key our installers use. No internet and no channel needed.
+QStringList installedForUser();
 
 enum class InstalledState { Current, UpdateAvailable, NewerThanOffered, UnknownVersion };
 InstalledState compareInstalled(const QString &installedVersion, const QString &offeredVersion);

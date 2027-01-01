@@ -202,7 +202,14 @@ std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequ
     return p;
 }
 
-Refusal whyRefused(const Verdict &) { return Refusal::CheckFailed; }
+Refusal whyRefused(const Verdict &verdict)
+{
+    switch (verdict.chain) {
+    case ChainState::Withdrawn: return Refusal::SignatureWithdrawn;
+    case ChainState::NoAnswer: return Refusal::CheckNotCompleted;
+    default: return Refusal::CheckFailed;
+    }
+}
 
 struct Runner {
     static std::variant<Outcome, Refused> run(System &system, PreparedInstall p, const std::function<void()> &stillRunning)

@@ -13,7 +13,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       QT_VERSION: "6.8.3"
     steps:
@@ -63,6 +63,31 @@ jobs:
           if ($code) { throw "tests failed" }
           $skipped = Select-String -Path build\test-results\*.txt -Pattern "^SKIP"
           if ($skipped) { throw "tests were skipped: $($skipped.Line -join '; ')" }
+      - name: Lab kit, and the part of the lab visit that works here (docs/LAB-VISIT.md)
+        shell: powershell   # the guest's own version
+        run: |
+          $ErrorActionPreference = "Stop"
+          $kit = Join-Path $env:RUNNER_TEMP "kit"
+          New-Item -ItemType Directory -Force "$kit\installers" | Out-Null
+          Copy-Item (Get-ChildItem build -Recurse -Filter lab-probe.exe | Select-Object -First 1).FullName $kit
+          & "$env:QT_ROOT\bin\windeployqt.exe" --release --no-translations "$kit\lab-probe.exe" | Out-Null
+          if ($LASTEXITCODE) { throw "windeployqt failed" }
+          Copy-Item "$env:ICESUITE_TEST_INSTALLERS\*.exe" "$kit\installers"
+          # a larger one than the unit tests', so that there is time to cut the power in the middle
+          $many = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP "more")
+          foreach ($n in 1..40000) { [IO.File]::WriteAllText("$many\$n.txt", "x") }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q /DName=many /DVersion=1.0.0 /DApp=icesuite-live-many /DPrivileges=lowest /DOverride=1 /DSleep=0 `
+            "/DMany=$many" "/DOut=$kit\installers" "/DApp1=$env:SystemRoot\System32\ping.exe" tests\installers\test-app.iss
+          if ($LASTEXITCODE) { throw "iscc failed" }
+          Compress-Archive "$kit\*" lab-kit.zip
+          function Part { powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 @args; if ($LASTEXITCODE) { throw "$args failed" } }
+          Part -Part setup -Kit (Resolve-Path lab-kit.zip).Path
+          # a real standard account: the one place on this runner where the manager isn't an administrator
+          try { Part -Part normal -Who standard } finally { Part -Part cleanup }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lab-kit
+          path: lab-kit.zip
       - name: Deploy
         shell: pwsh
         run: |
@@ -93,3 +118,10 @@ jobs:
         with:
           name: icesuite-manager-windows-x64
           path: dist/
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: shellcheck scripts/*.sh tests/lab-visit/*.sh
+      - run: bash tests/lab-visit/test.sh

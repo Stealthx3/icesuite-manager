@@ -71,9 +71,17 @@ function Listed([string]$app) { Test-Path "HKCU:\$uninstall\IceSuite.${app}_is1"
 function WaitForPoint($run, [string]$point) { Until 60 { (ReadProbe $run) -match "reached $point" } }
 
 # The newest probe of another part that has let its program go.
-function OthersLetGo([string]$part, [string]$case) {
+function OthersLetGo([string]$part, [string]$case) { OthersSaid $part $case 'reached letgo' }
+function OthersSaid([string]$part, [string]$case, [string]$pattern) {
   $f = Get-ChildItem "$out\probe-$part-me-$case-*.txt" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
-  $f -and ((ReadProbe ([pscustomobject]@{ File = $f.FullName })) -match 'reached letgo')
+  $f -and ((ReadProbe ([pscustomobject]@{ File = $f.FullName })) -match $pattern)
+}
+function DatThere([string]$app) { Test-Path "$(MyFolder $app)\unins000.dat" }
+# The standard account's list and programs can't be reached from here, so there the kill goes by time.
+function ListedFor([string]$app) { if ($Who -eq 'standard') { Start-Sleep 2; $false } else { Listed $app } }
+function KillProbe($run) {
+  if ($Who -eq 'standard') { (Launch "$env:SystemRoot\System32\taskkill.exe" @('/F', '/PID', "$($run.Process.Id)")).WaitForExit(20000) | Out-Null }
+  else { Stop-Process -Id $run.Process.Id -Force }
 }
 # Runs a program with administrator rights and waits: this account's, or the other administrator's through a task.
 function Elevated([string]$as, [string]$file, [string[]]$arguments) {
@@ -125,55 +133,64 @@ switch ($Part) {
     Say "Windows $((Get-CimInstance Win32_OperatingSystem).Version); ready"
   }
   'admin-app' {
-    # An uninstaller that asks for administrator rights, for an app listed for this user: installed with those rights into
-    # this user's folder, and its entry moved to this user's list. The uninstaller looks for the entry where it made it, so
-    # a successful removal leaves ours: EntryLeft is then the right answer.
-    Elevated 'me' "$installers\admin-1.0.0.exe" @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$(MyFolder $admin)`"")
-    $key = "$uninstall\IceSuite.${admin}_is1"
-    $from = @("HKLM:\$key", "HKLM:\$($key -replace '^Software', 'Software\WOW6432Node')") | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if (-not $from) { throw 'the app was not installed' }
-    if (-not (Test-Path "HKCU:\$uninstall")) { New-Item "HKCU:\$uninstall" | Out-Null }
-    Copy-Item $from "HKCU:\$uninstall" -Force
-    Remove-Item $from -Recurse
-    Say "ready: listed for this user $(Listed $admin)"
+    # An uninstaller that asks for administrator rights: a per-user app whose setup was once run with those rights.
+    Elevated 'me' "$installers\good-1.0.0.exe" @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+    if (-not (Listed $good)) { throw 'the app was not installed for this user' }
+    Say 'ready'
   }
-  'remove-admin-app' { Uninstall $admin }
+  'remove-admin-app' { Uninstall $good; Uninstall $admin }
+  'remove-drive-app' { Remove-Item "R:\$many" -Recurse -Force -ErrorAction SilentlyContinue; Say 'the files on the second drive are removed' }
   'accept' {
-    # "Accepted", played: once the manager let its program go, the same one runs with administrator rights.
+    # Watches the prompt. "Accepted", played: once the manager let its program go, the same one runs with administrator
+    # rights, and then the manager's own copy, which still waits at the prompt, is ended.
     $as, $what = $Case -split '-', 2
     if (-not (Until 180 { OthersLetGo 'elevate' $Case })) { throw 'the other part never started its program' }
-    Start-Sleep 2
-    if ($what -eq 'remove') { Elevated $as "$(MyFolder $admin)\unins000.exe" @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') }
+    Say "FINDING: a prompt for administrator rights was up: $(Until 15 { Get-Process consent -ErrorAction SilentlyContinue })"
+    if ($as -eq 'nobody') { exit 0 }
+    $mine = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$env:LOCALAPPDATA\IceSuite Manager Lab\runs\*" -or $_.ExecutablePath -eq "$(MyFolder $good)\unins000.exe" }
+    if ($what -eq 'remove') { Elevated $as "$(MyFolder $good)\unins000.exe" @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') }
     else {
       $file = Get-ChildItem "$env:LOCALAPPDATA\IceSuite Manager Lab\runs\run-*\setup\installer-*.exe" | Select-Object -First 1
       Elevated $as $file.FullName @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
     }
-    Say 'the elevated copy has ended'
+    $mine | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Say "the elevated copy has ended; of the manager's own, $(@($mine).Count) ended"
   }
-  'seen-helper' {
-    # A program with administrator rights in the run folder of the "seen" part: this account's, then the other's
-    $name = $null
-    if (-not (Until 120 { $script:held = Get-ChildItem "$out\probe-seen-me-*.txt" -ErrorAction SilentlyContinue | Select-Object -First 1; $held -and ((Get-Content $held.FullName -Raw) -match 'holding (run-\w+)') })) { throw 'nothing is held' }
-    (Get-Content $held.FullName -Raw) -match 'holding (run-\w+)' | Out-Null
-    $file = (Get-ChildItem "$env:LOCALAPPDATA\IceSuite Manager Lab\runs\$($Matches[1])\setup\*.exe").FullName
-    Elevated 'me' $file @('-n', '8', '127.0.0.1')
-    Start-Sleep 5
-    Elevated 'other' $file @('-n', '8', '127.0.0.1')
+  'drive' {
+    # A second drive that can be taken away: a virtual disk. Case: make, detach, attach, delete
+    $disk = "$root\drive.vhd"
+    $steps = switch ($Case) {
+      'make' { "create vdisk file=`"$disk`" maximum=512 type=expandable", "select vdisk file=`"$disk`"", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick label=icesuite-lab', 'assign letter=R' }
+      'detach' { "select vdisk file=`"$disk`"", 'detach vdisk' }
+      'attach' { "select vdisk file=`"$disk`"", 'attach vdisk' }
+    }
+    if ($Case -eq 'make' -and (Test-Path 'R:\')) { throw 'there is a drive R already' }
+    [IO.File]::WriteAllLines("$root\diskpart.txt", [string[]]$steps)
+    diskpart /s "$root\diskpart.txt" | Out-Null
+    if ($LASTEXITCODE) { throw "diskpart: $LASTEXITCODE" }
+    $there = Until 20 { (Test-Path 'R:\') -eq ($Case -ne 'detach') }
+    Say "drive: $Case $(if ($there) { 'done' } else { 'FAILED' })"
+    if (-not $there) { exit 1 }
   }
   'mark' {
     & $probe mark "$(MyFolder $good)\app.exe" | ForEach-Object { Say $_ }
     if ($LASTEXITCODE) { exit 1 }
   }
   'halfway' {
-    # Returns at the moment to sign out or cut the power. Case: install or remove
-    $what = ($Case -split '-')[-1]
+    # Returns at the moment to sign out, restart or cut the power. Case: signout|restart|power, install|remove, and for
+    # remove the moment: start, files (being deleted) or done (just after "Removed")
+    $how, $what, $moment = $Case -split '-'
     if (-not (Until 120 { OthersLetGo 'run' $Case })) { throw 'the other part never started its program' }
     if ($what -eq 'install') { Start-Sleep 3 }                            # the slow installer waits 8 s before it copies
-    elseif (-not (Until 60 { -not (Listed $many) })) { throw 'the entry never went' }
-    if ($what -eq 'remove' -and -not (Test-Path "$(MyFolder $many)\unins000.dat")) { Say 'MISSED: it was over before the cut' }
-    if ($Case -like 'signout-*') {
-      $id = (Get-Process explorer | Where-Object { $_.SessionId -gt 0 } | Select-Object -First 1).SessionId
-      logoff $id
+    elseif ($moment -eq 'files') {
+      if (-not (Until 60 { -not (Listed $many) })) { throw 'the entry never went' }
+      if (-not (DatThere $many)) { Say 'MISSED: it was over before the cut' }
+    } elseif ($moment -eq 'done') {
+      if (-not (Until 180 { OthersSaid 'run' $Case 'result Removed ' })) { throw 'it was never removed' }
+      Start-Sleep -Milliseconds 1500
+    }
+    if ($how -eq 'signout') {
+      logoff (Get-Process explorer | Where-Object { $_.SessionId -gt 0 } | Select-Object -First 1).SessionId
       Until 60 { -not (Get-Process explorer -ErrorAction SilentlyContinue) } | Out-Null
       Say "signed out; still running: $((Get-Process | Where-Object { $_.Name -match '^(installer-|unins|_unins|lab-probe)' }).Name -join ' ')"
     }
@@ -184,6 +201,10 @@ switch ($Part) {
   }
   'cleanup' {
     $left = @()
+    if (Test-Path "$root\drive.vhd") {
+      [IO.File]::WriteAllLines("$root\diskpart.txt", [string[]]("select vdisk file=`"$root\drive.vhd`"", 'detach vdisk'))
+      diskpart /s "$root\diskpart.txt" | Out-Null
+    }
     Get-Process | Where-Object { $_.Path -like "$root\*" -or $_.Name -match '^installer-[0-9a-f]{8}' } | Stop-Process -Force -ErrorAction SilentlyContinue
     foreach ($app in $good, $slow, $many, $admin) { Uninstall $app }
     Remove-Item "$env:LOCALAPPDATA\IceSuite Manager Lab" -Recurse -Force -ErrorAction SilentlyContinue
@@ -236,6 +257,14 @@ switch ($Part) {
     Check 'install the large one' (Install many $many 1.0.0) 'result Installed '
     Remove $many @('--crash-at=letgo') | Out-Null
     Check 'our crash during a removal' (Recover) 'result Removed '
+    # ended from outside, as by Task Manager, while files are being deleted
+    Check 'install the large one again' (Install many $many 1.0.0) 'result Installed '
+    $run = StartProbe @('remove', $many)
+    $gone = Until 60 { -not (ListedFor $many) }
+    KillProbe $run
+    Say "the manager was ended $(if ($gone -and (DatThere $many)) { 'during the deletion' } else { 'at another moment' })"
+    EndProbe $run | Out-Null
+    Check 'the uninstaller went on by itself' (Recover) 'result Removed '
     Check 'all tidy' (State $many) '(?s)not listed.*folder=0.*records=0 runfolders=0'
   }
   'others' {
@@ -257,50 +286,83 @@ switch ($Part) {
     Check "someone's uninstaller holds up no removal" (Remove $good) 'result Removed '
     Gone 'unins000.exe'; Gone '_unins.tmp'
   }
-  'seen' {
-    $t = Probe @('hold', '60')
-    Say "what an ordinary manager saw of this account's elevated program, then of another administrator's: see above"
-    Check 'both were noticed, one way or the other' $t '(?s)running: (?!none).*running: none.*running: (?!none)'
-  }
   'elevate' {
-    # Nobody answers. Windows is expected to give up after about two minutes, which counts as a refusal.
+    # Nobody answers the prompt. Windows is expected to give up after about two minutes, which counts as a refusal.
     $as, $what = $Case -split '-', 2
+    $app = if ($what -eq 'remove') { $good } else { $admin }
     $began = Get-Date
-    if ($what -eq 'remove') { $t = Remove $admin }
-    else { $t = Install admin $admin 1.0.0 }
+    $seen = StartProbe @('look', '200')                                   # which uninstallers an ordinary program can see
+    $t = if ($what -eq 'remove') { Remove $good } else { Install admin $admin 1.0.0 }
     Say "took $([int]((Get-Date) - $began).TotalSeconds) s"
+    Say 'right after it:'; State $app | Out-Null
+    Start-Sleep 5
+    Say '5 s later:'; $left = State $app
+    if (-not $seen.Process.HasExited) { KillProbe $seen }
+    Say 'uninstallers seen:'; EndProbe $seen | Out-Null
+    Say "FINDING: the entry is $(if ($left -match 'not listed') { 'gone' } else { 'there' }) 5 s after"
     switch ($Case) {
-      'nobody-remove' { Check 'no answer: nothing was removed' $t 'result NotRemoved' }
-      'nobody-install' { Check 'no answer: nothing was installed' $t 'result (Failed|NotInstalled|Interrupted)' }
-      { $_ -like '*-remove' -and $as -ne 'nobody' } { Check 'removed by the elevated copy: noticed' $t 'result (Removed|EntryLeft) ' }
-      { $_ -like '*-install' -and $as -ne 'nobody' } { Check 'installed for everyone: noticed' $t 'result InstalledForAllUsers' }
+      'nobody-remove' { Check 'no answer: nothing was removed' $t 'result NotRemoved ' }
+      'nobody-install' { Check 'no answer: nothing was installed' $t 'result (Failed|NotInstalled|Interrupted) ' }
+      'me-remove' { Check 'removed by the elevated copy: noticed' $t 'result Removed ' }
+      'other-remove' { Check 'removed by another administrator: told truly' $t 'result (Removed|EntryLeft) ' }
+      { $_ -in 'me-install', 'other-install' } { Check 'installed for everyone: noticed' $t 'result InstalledForAllUsers ' }
     }
-    State $admin | Out-Null
+    if ($t -match 'result Removed ') { Check 'and it is true' $left '(?s)not listed.*folder=0' }
+    if ($t -match 'result EntryLeft') { Check 'and that is true' $left '(?s)listed user.*exe=0 dat=0' }
   }
   'run' {
-    # Started, then the sign-out or the power cut comes. Case: signout-install, signout-remove, power-install, power-remove
-    if ($Case -like '*-remove') {
+    # Started, then the sign-out, the restart or the power cut comes. Case: as for halfway
+    if ($Case -like '*-remove-*') {
       Check 'the large app is there' (Install many $many 1.0.0) 'result Installed '
       Remove-Item "$out\probe-run-me-$Case-*.txt"                           # the watcher must see only the removal
       Remove $many | Out-Null
+      if ($Case -like '*-done') { Start-Sleep 30 }
     } else { Install slow $slow 1.0.0 | Out-Null }
     Say 'MISSED: it ended before anything happened'
   }
   'after' {
-    # After the sign-out or power cut, and a new start of Windows
-    $app = if ($Case -like '*-remove') { $many } else { $slow }
-    State $app | Out-Null
+    # After the sign-out, restart or power cut, and a new start of Windows
+    $removing = $Case -like '*-remove-*'
+    $app = if ($removing) { $many } else { $slow }
+    $found = State $app
     $t = Recover
-    Check 'nothing may be unresolved' $t '(?s)^(?!.*unresolved)'
-    if ($Case -like '*-remove') {
-      Check 'the interrupted removal is known' $t 'result (RemovalUnfinished|NotRemoved|Removed|RemovedFilesLeft) '
-      if ($t -notmatch 'result Removed') { Check 'it can be finished' (Remove $app) 'result (Removed|RemovedFilesLeft) ' }
+    Check 'nothing is unresolved' "$($t -notmatch 'unresolved')" 'True'
+    if ($Case -like '*-done') {
+      # "Removed" was said: is it still true? This decides about RegFlushKey.
+      Say "FINDING: after 'Removed' and the cut, the entry is $(if ($found -match 'not listed') { 'gone' } else { 'BACK' }), the record $(if ($found -match 'records=0') { 'gone' } else { 'BACK' })"
+      if ($found -notmatch 'not listed') {
+        Check 'the way out: a repair' (Install many $many 1.0.0 @('--repair')) 'result Installed '
+        Check 'and removing it' (Remove $many) 'result Removed '
+      }
+    } elseif ($removing) {
+      Check 'the interrupted removal is known' $t 'result (RemovalUnfinished|NotRemoved|EntryLeft|Removed|RemovedFilesLeft) '
+      if ($t -match 'result (RemovalUnfinished|NotRemoved) ') { Check 'it can be finished' (Remove $app) 'result (Removed|RemovedFilesLeft) ' }
+      if ($t -match 'result EntryLeft ') {
+        Check 'the way out: a repair' (Install many $many 1.0.0 @('--repair')) 'result Installed '
+        Check 'and removing it' (Remove $many) 'result Removed '
+      }
     } else {
       Check 'the interrupted install is known' $t 'result (Interrupted|SeemsInstalled|Installed) '
       Check 'it can be installed again' (Install slow $app 1.0.0) 'result Installed '
       Check 'and removed' (Remove $app) 'result Removed '
     }
     Check 'nothing is on record any more' (State $app) 'records=0 runfolders=0'
+  }
+  'detached' {
+    # The app on a second drive. Case: before (its removal stops halfway), gone (the drive is away)
+    if ($Case -eq 'before') {
+      (Launch "$installers\many-1.0.0.exe" @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=R:\$many")).WaitForExit(300000) | Out-Null
+      $run = StartProbe @('remove', $many)
+      Until 60 { -not (ListedFor $many) } | Out-Null
+      Get-Process '_unins*' -ErrorAction SilentlyContinue | Stop-Process -Force
+      Check 'stopped halfway' (EndProbe $run) 'result RemovalUnfinished '
+    } else {
+      Check 'the drive is away: it cannot be told' (Recover) 'result CantCheck '
+      Check 'a removal is not possible' (Remove $many) 'refused '
+      Check 'it can be forgotten' (Probe @('forget', $many)) '(?m) forgotten\r?$'
+      Check 'only once' (Probe @('forget', $many)) 'not forgotten'
+      Check 'nothing is on record any more' (State $many) 'records=0 runfolders=0'
+    }
   }
   'planned' {
     if ($Case -eq 'before') { Check 'install' (Install good $good 1.0.0) 'result Installed ' }

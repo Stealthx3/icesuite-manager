@@ -19,19 +19,22 @@ several times. Single parts: name them at the end.
 3. **Last visit:** brings the results home, removes the apps, both accounts with their profiles, and the folder, and shuts the
    guest down. It comes after a failure or Ctrl+C too.
 
-| Part | What it shows | Point |
+| Part | What it shows | Review's point |
 | --- | --- | --- |
-| `normal` | For an ordinary administrator and for a standard account: not refused as administrator; whether the list of planned deletions can be read and added to; install, repair, update, remove; closing and crashing midway | 3, 6 |
-| `others` | The standard account runs an `installer.exe`, its own copy of the app, and uninstallers meanwhile | 2 |
-| `seen` | Whether an elevated program in the run folder is still seen: this account's, another administrator's | 1 |
-| `planned` | A file marked for deletion, the app installed again, a restart: is the new file gone? | 4 |
-| `elevate` | An uninstaller and an installer that ask for administrator rights: no answer, and accepted | 1 |
-| `signout`, `power` | A sign-out and a power cut during an install and during a removal, then recovery | 5 |
+| `normal` | For an ordinary administrator and for a standard account: the whole install, repair, update and removal; whether the list of planned deletions can be read and added to; closing and crashing midway; the manager ended from outside during a removal | 1, 2, 8 |
+| `others` | The standard account has its own copy of the app open, and runs an `installer.exe` and uninstallers meanwhile | 6 |
+| `elevate` | An uninstaller that asks for administrator rights (a per-user app whose setup was once run with them), and an installer that does: no answer, accepted by this account, accepted by another administrator. Which TEMP the uninstaller uses, whether the manager can read its path, what is left at once and after 5 s, whether our entry stays | 3 |
+| `signout`, `restart` | During the deletion of files; then recovery. The sign-out also during an install | 4 |
+| `power` | The power is cut just after the start, during the deletion, 1.5 s after "Removed", and during an install. The entry, the files and the record after each | 5 |
+| `drive` | The app lies on a second drive (a virtual disk) that goes away while its removal is unfinished: "can't check", then forget it | 7 |
+| `planned` | Only when named: a file marked for deletion, the app installed again, a restart: is the new file gone? | |
 
 ## What it doesn't do
-- **Nobody and nothing answers a prompt.** "No answer" should end as a refusal when Windows gives up. "Accepted" is played: the
-  same program is started with those rights by a step that already has them, as this account and as another administrator. A
-  prompt that a person really accepts isn't covered.
+- **Nobody and nothing answers a prompt.** "No answer" should end as a refusal when Windows gives up; a click on "No" isn't
+  tried. "Accepted" is played: a step that already has the rights starts the same program, as this account and as another
+  administrator, and then ends the manager's own copy, which still waits at the prompt. So how Windows hands over TEMP when a
+  person really accepts isn't covered; that needs a person at the guest.
+- **The other person isn't signed in at a desktop.** Their programs are started under their account from ours.
 - **No setting of Windows' security is changed.**
 - **The passwords** of the two accounts are random, made in the guest, kept only there and never printed.
 - **The guest has no snapshot** (icesuite-lab's LAB.md: reverting means rebuilding). So the visit removes what it made, and

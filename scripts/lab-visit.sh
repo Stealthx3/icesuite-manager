@@ -2,19 +2,19 @@
 # The manager's visit to the Windows lab guest, from start to shutdown (docs/LAB-VISIT.md). Only when the coordinating
 # session has given this project the guest: it restarts the guest several times and cuts its power twice.
 # Usage: scripts/lab-visit.sh KIT.zip RESULTS_DIR [PART...]     KIT.zip: CI's artifact "lab-kit"
-#   PART: normal others seen planned elevate signout power (default: all, in this order)
+#   PART: normal others elevate signout restart power drive (default: all, in this order); planned only when named
 # Exit code: 0 all passed, 1 something failed (RESULTS_DIR has it), 2 wrong use.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 lab=${ICESUITE_LAB:-$here/../../icesuite-lab}
 me=IceSuiteManager                                # the visit's name; also whom the guest is kept for
 guest_script='C:\icesuite-manager-lab\guest.ps1'
-all=(normal others seen planned elevate signout power)
+all=(normal others elevate signout restart power drive)
 
 [[ $# -ge 2 && -f $1 ]] || { sed -n '4,6p' "$0" >&2; exit 2; }
 kit=$(realpath "$1"); results=$(realpath -m "$2"); shift 2
 parts=("$@"); [[ ${#parts[@]} -gt 0 ]] || parts=("${all[@]}")
-for p in "${parts[@]}"; do [[ " ${all[*]} " == *" $p "* ]] || { echo "no such part: $p" >&2; exit 2; }; done
+for p in "${parts[@]}"; do [[ " ${all[*]} planned " == *" $p "* ]] || { echo "no such part: $p" >&2; exit 2; }; done
 [[ $(basename "$kit") == lab-kit.zip ]] || { echo "the kit must be called lab-kit.zip" >&2; exit 2; }
 [[ -f $lab/bin/labkit.mjs && -f $lab/windows/visit.sh ]] || { echo "no icesuite-lab with win visit at $lab (ICESUITE_LAB)" >&2; exit 2; }
 [[ ! -e $results ]] || { echo "$results exists already" >&2; exit 2; }
@@ -38,8 +38,8 @@ kill_tree() { # an ssh whose other end lost its power would hang on
 
 boot_time() { win ssh "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks" 2>/dev/null | tr -d '\r' | grep -E '^[0-9]+$' | tail -1; }
 wait_for_new_start() { # wait_for_new_start OLD_BOOT_TIME: up again, and signed in
-  local now i
-  for i in $(seq 60); do
+  local now
+  for _ in $(seq 60); do
     now=$(boot_time)
     if [[ -n $now && $now != "$1" ]] && win ssh 'if (Get-Process explorer -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }' >/dev/null 2>&1; then sleep 20; return 0; fi
     sleep 5
@@ -58,10 +58,6 @@ cut_power() { # cut_power OLD_BOOT_TIME
 
 part_normal() { must desktop_part normal; must desktop_part normal '' standard; }
 part_others() { must desktop_part others; }
-part_seen() {
-  ssh_part seen-helper & local helper=$!
-  must desktop_part seen; must wait "$helper"
-}
 part_planned() {
   must desktop_part planned before && must ssh_part mark && must desktop_part planned marked
   restart && must desktop_part planned restarted
@@ -71,28 +67,29 @@ part_elevate() { # the prompts stay unanswered; "me" and "other": the accepted c
   for what in remove install; do
     for who in nobody me other; do
       if [[ $what == remove ]]; then must ssh_part admin-app || continue; fi
-      helper=''
-      [[ $who == nobody ]] || { ssh_part accept "$who-$what" & helper=$!; }
-      must desktop_part elevate "$who-$what"
-      [[ -z $helper ]] || must wait "$helper"
+      ssh_part accept "$who-$what" & helper=$!
+      must desktop_part elevate "$who-$what"; must wait "$helper"
       must ssh_part remove-admin-app
     done
   done
 }
-interrupted() { # interrupted signout|power
-  local what case old runner
-  for what in install remove; do
-    case=$1-$what; old=$(boot_time); [[ -n $old ]] || { say "no boot time"; failed=1; return 1; }
-    desktop_part run "$case" & runner=$!                # ends with the session, so its exit code says nothing
-    if must ssh_part halfway "$case"; then
-      if [[ $1 == power ]]; then cut_power "$old"; else restart; fi || { kill_tree "$runner"; return 1; }
-    fi
-    kill_tree "$runner"; wait "$runner" 2>/dev/null
-    must desktop_part after "$case"
-  done
+interrupted() { # interrupted signout|restart|power install|remove-MOMENT
+  local case=$1-$2 old runner
+  old=$(boot_time); [[ -n $old ]] || { say "no boot time"; failed=1; return 1; }
+  desktop_part run "$case" & runner=$!                  # ends with the session, so its exit code says nothing
+  if must ssh_part halfway "$case"; then
+    if [[ $1 == power ]]; then cut_power "$old"; else restart; fi || { kill_tree "$runner"; return 1; }
+  fi
+  kill_tree "$runner"; wait "$runner" 2>/dev/null
+  must desktop_part after "$case"
 }
-part_signout() { interrupted signout; }
-part_power() { interrupted power; }
+part_signout() { interrupted signout install; interrupted signout remove-files; }
+part_restart() { interrupted restart remove-files; }
+part_power() { local m; for m in install remove-start remove-files remove-done; do interrupted power "$m"; done; }
+part_drive() { # the app on a second drive that goes away while its removal is unfinished
+  must ssh_part drive make && must desktop_part detached before && must ssh_part drive detach && must desktop_part detached gone
+  ssh_part drive attach && ssh_part remove-drive-app
+}
 
 kept=''
 finish() { # whatever happened: results home, everything removed, guest off

@@ -5,8 +5,9 @@
 //   lab-probe install FILE APP VERSION …      prepare() and run()
 //   lab-probe remove APP …                    prepareRemoval() and runRemoval()
 //   lab-probe recover [--close-after=MS]
-//   lab-probe state APP                       what is listed, on the disk, and on record
-//   lab-probe hold SECONDS                    makes a run folder and says what is seen running from it
+//   lab-probe forget APP                      forgetRemoval()
+//   lab-probe state APP [FOLDER]              what is listed, on the disk, and on record
+//   lab-probe look SECONDS                    which uninstallers this program can see, and where they run from
 //   lab-probe mark FILE                       marks a file for deletion at the next restart
 // Options: --out=FILE, --closed, --go-on, --repair (the person's answers), --crash-at=POINT, --close-at=POINT,
 //   --close-after=MS (after it was let go). POINT: prepared, started, recorded, letgo, ended, judged
@@ -29,15 +30,16 @@
 #  define NOMINMAX
 #endif
 #include <windows.h>
+#include <tlhelp32.h>
 
 using namespace icesuite;
 
 namespace {
 
-const QStringList kRefusals{"AllUsers", "StartedElevated", "AlwaysElevated", "NotInstallable", "Busy", "Unfinished", "RemovalUnfinished", "RestartFirst",
+const QStringList kRefusals{"AllUsers", "StartedElevated", "AlwaysElevated", "NotInstallable", "Busy", "Unfinished", "RemovalUnfinished", "AppIsBack", "RestartFirst",
     "CantReadInstalled", "InstalledForAll", "AppIsOpen", "CantTellIfOpen", "Older", "FolderFailed", "CheckFailed", "WrongApp", "WrongVersion", "Changed",
     "NeedsElevation", "NotStarted", "Closing", "ThisManager", "NotInstalled", "StrangeUninstaller", "UninstallerMissing", "UninstallerBusy", "FolderNotAllowed"};
-static_assert(int(Refusal::FolderNotAllowed) == 26);
+static_assert(int(Refusal::FolderNotAllowed) == 27);
 const QStringList kResults{"Installed", "InstalledRestartNeeded", "RestartFirst", "SeemsInstalled", "NotInstalled", "InstalledForAllUsers", "Failed", "CantCheck",
     "Interrupted", "Removed", "RemovedFilesLeft", "NotRemoved", "EntryLeft", "RemovalUnfinished", "InstalledAgain", "KeepOrRemove"};
 static_assert(int(Result::KeepOrRemove) == 15);
@@ -119,13 +121,13 @@ int rights(LabSystem &s)
     return 0;
 }
 
-int state(LabSystem &s, const QString &app)
+int state(LabSystem &s, const QString &app, QString folder)
 {
     const Inventory inv = s.installed(app);
     if (!inv.isKnown()) say(QStringLiteral("list not readable"));
     for (const InstalledApp &a : inv.entries) say(QStringLiteral("listed %1 %2").arg(scopeName(a.scope), a.version));
     if (inv.isKnown() && inv.entries.isEmpty()) say(QStringLiteral("not listed"));
-    const QString folder = qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("\\Programs\\") + app;      // where test-app.iss goes
+    if (folder.isEmpty()) folder = qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("\\Programs\\") + app;      // where test-app.iss goes
     const Remains r = s.remains(folder + QStringLiteral("\\unins000.exe"));
     say(QStringLiteral("disk known=%1 folder=%2 exe=%3 dat=%4 app=%5").arg(int(r.known)).arg(int(r.folder)).arg(int(r.exe)).arg(int(r.dat))
             .arg(int(QFile::exists(folder + QStringLiteral("\\app.exe")))));
@@ -133,19 +135,38 @@ int state(LabSystem &s, const QString &app)
     return 0;
 }
 
-int hold(LabSystem &s, int seconds)
+// Every _unins.tmp and unins000.exe that runs, as an ordinary program sees it. Says what kind of folder, never the path.
+int look(int seconds)
 {
-    QString error;
-    auto f = s.makeRunFolder(&error);
-    if (!f) { say(error); return 1; }
-    if (!QFile::copy(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/ping.exe"), f->installer)) return 1;
-    say(QStringLiteral("holding ") + f->name);
-    for (int i = 0; i < seconds * 5; ++i) {
-        (void)s.openPrograms(s.runFolderPath(f->name));
-        Sleep(200);
+    const auto real = [](const QString &path) { const QString p = QFileInfo(path).canonicalFilePath(); return QDir::toNativeSeparators(p.isEmpty() ? path : p).toLower() + u'\\'; };
+    const QString runs = real(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/IceSuite Manager Lab")), temp = real(QDir::tempPath()),
+                  windows = real(qEnvironmentVariable("SystemRoot")), profile = real(QDir::homePath()), users = real(QFileInfo(QDir::homePath()).path());
+    QSet<QString> told;
+    for (int i = 0; i < seconds * 20; ++i, Sleep(50)) {
+        const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        PROCESSENTRY32W e{};
+        e.dwSize = sizeof(e);
+        for (BOOL more = Process32FirstW(all, &e); more; more = Process32NextW(all, &e)) {
+            const QString name = QString::fromWCharArray(e.szExeFile).toLower();
+            if (name != u"_unins.tmp" && name != u"unins000.exe") continue;
+            QString where = QStringLiteral("its path can't be read");
+            if (const HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID)) {
+                wchar_t path[2048];
+                DWORD n = 2048;
+                if (QueryFullProcessImageNameW(h, 0, path, &n)) {
+                    const QString p = QString::fromWCharArray(path, int(n)).toLower();
+                    where = p.startsWith(runs) ? QStringLiteral("in our run folder") : p.startsWith(temp) ? QStringLiteral("in this account's TEMP")
+                          : p.startsWith(windows) ? QStringLiteral("in Windows' TEMP") : p.startsWith(profile) ? QStringLiteral("in this account's profile")
+                          : p.startsWith(users) ? QStringLiteral("in another account's profile") : QStringLiteral("somewhere else");
+                }
+                CloseHandle(h);
+            }
+            const QString line = name + QStringLiteral(": ") + where;
+            if (!told.contains(line)) say(line);
+            told << line;
+        }
+        CloseHandle(all);
     }
-    f->inUse.reset();
-    s.removeRunFolder(f->name);
     return 0;
 }
 
@@ -217,14 +238,20 @@ int main(int argc, char **argv)
         }
     } else if (command == u"recover") {
         s.closeLater();
-        const Recovery all = recover(s, {tell, [](const Unresolved &u) { say(QStringLiteral("unresolved %1 %2").arg(u.app, kWhys.at(int(u.why)))); },
-                                         [](const QString &a) { say(QStringLiteral("still running ") + a); }});
+        RecoveryNews news;
+        news.settled = [](const Outcome &o) { tell(o); };
+        news.unresolved = [](const Unresolved &u) { say(QStringLiteral("unresolved %1 %2").arg(u.app, kWhys.at(int(u.why)))); };
+        news.stillRunning = [](const QString &a) { say(QStringLiteral("still running ") + a); };
+        const Recovery all = recover(s, news);
         if (all.outcomes.empty() && all.unresolved.empty()) say(QStringLiteral("nothing to recover"));
         code = 0;
-    } else if (command == u"state" && words.size() == 2) {
-        code = state(s, app);
-    } else if (command == u"hold" && words.size() == 2) {
-        code = hold(s, words[1].toInt());
+    } else if (command == u"forget" && words.size() == 2) {
+        say(forgetRemoval(s, app) ? QStringLiteral("forgotten") : QStringLiteral("not forgotten"));
+        code = 0;
+    } else if (command == u"state" && words.size() >= 2) {
+        code = state(s, app, words.value(2));
+    } else if (command == u"look" && words.size() == 2) {
+        code = look(words[1].toInt());
     } else if (command == u"mark" && words.size() == 2) {
         code = MoveFileExW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(words[1]).utf16()), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT) ? 0 : 1;
         say(code ? QStringLiteral("mark failed") : QStringLiteral("marked"));

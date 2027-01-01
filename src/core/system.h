@@ -114,7 +114,7 @@ public:
     // What runs from exactly this file or from the run folder (may be empty). Can't say when there is a program Windows won't
     // let us look at with the uninstaller's name, or any with the name Inno Setup gives every uninstaller's second program: with
     // administrator rights, ours runs from another TEMP. One in another of our run folders belongs to another app.
-    virtual OpenPrograms openUninstallers(const QString &uninstaller, const QString &runFolder) const;
+    virtual OpenPrograms openUninstallers(const QString &uninstaller, const QString &runFolder, quint64 since) const;
     // Why an app in this folder (a real path) may not be removed by us, or nothing: a place that holds more than this app.
     virtual QString folderNotAllowed(const QString &folder, const QString &app) const;
 

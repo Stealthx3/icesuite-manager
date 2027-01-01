@@ -352,7 +352,7 @@ OpenPrograms System::openPrograms(const QString &folder) const
     return lookAtPrograms([&](const QString &program) { return program.startsWith(in, Qt::CaseInsensitive); }, suspects, !listed);
 }
 
-OpenPrograms System::openUninstallers(const QString &uninstaller, const QString &runFolder) const
+OpenPrograms System::openUninstallers(const QString &uninstaller, const QString &runFolder, quint64) const
 {
     bool missing = false;
     const QString in = runFolder.isEmpty() ? QString() : realFolder(runFolder, &missing);

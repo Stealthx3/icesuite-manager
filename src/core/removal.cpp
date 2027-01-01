@@ -201,7 +201,7 @@ bool forgetRemoval(System &system, const QString &app)
 Watch watchRemoval(System &system, InstallerProcess *process, const QString &app, const Record &record)
 {
     const QString runFolder = record.folder.isEmpty() ? QString() : system.runFolderPath(record.folder), uninstaller = record.uninstaller;
-    return Watch(process, [&system, runFolder, uninstaller] { return system.openUninstallers(uninstaller, runFolder); },
+    return Watch(process, [&system, runFolder, uninstaller, since = record.processStart] { return system.openUninstallers(uninstaller, runFolder, since); },
                  [&system, app, uninstaller] {
                      const Remains left = system.remains(uninstaller);
                      const Inventory now = system.installed(app);

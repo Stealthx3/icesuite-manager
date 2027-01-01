@@ -28,6 +28,10 @@ struct DownloadPolicy {
     bool allows(const QUrl &url) const;
 };
 
+// A symbolic link or a junction. And whether the way to `folder` leads through one, which then may lead to anything.
+bool isLink(const QString &path);
+bool leadsThroughLink(const QString &folder);
+
 class Downloader : public QObject
 {
     Q_OBJECT

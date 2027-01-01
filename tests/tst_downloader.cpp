@@ -7,6 +7,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QNetworkAccessManager>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -281,6 +282,30 @@ private slots:
         QVERIFY(!QFile::exists(dir.filePath(QStringLiteral("installer.exe"))));
 #endif
     }
+
+#ifdef Q_OS_WIN
+    // Writing through a link would change a file that isn't ours.
+    void aLinkInPlaceOfThePartIsNotFollowed()
+    {
+        HttpServer srv;
+        const QByteArray body = payload(5000);
+        srv.route("/a.exe", [&](const HttpRequest &r, QTcpSocket *s) { HttpServer::sendBody(r, s, body); });
+        QTemporaryDir dir, elsewhere;
+        const QString other = elsewhere.filePath(QStringLiteral("other.txt")), link = dir.filePath(QStringLiteral("installer.exe.partial"));
+        QFile f(other);
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.write("keep me") == 7);
+        f.close();
+        QVERIFY(CreateSymbolicLinkW(reinterpret_cast<const wchar_t *>(QDir::toNativeSeparators(link).utf16()), reinterpret_cast<const wchar_t *>(QDir::toNativeSeparators(other).utf16()), 0));
+        QNetworkAccessManager nam;
+        const Run r = download(nam, loopback(), QUrl(QString::fromLatin1(srv.base() + "/a.exe")), body.size(), dir.path());
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), QByteArray("keep me"));
+        QFile got(r.path);
+        QVERIFY(!QFileInfo(r.path).isSymLink() && got.open(QIODevice::ReadOnly));
+        QCOMPARE(got.readAll(), body);
+    }
+#endif
 
     void refusesUnsafeNames()
     {

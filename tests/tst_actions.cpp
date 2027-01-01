@@ -381,6 +381,21 @@ private slots:
         QVERIFY(w.message().isEmpty() && w.work.calls().isEmpty());
     }
 
+    // An install from an earlier run has no request here: "try again" asks first, and never starts an empty one.
+    void tryingAgainWhatAnEarlierRunBegan()
+    {
+        Window w;
+        w.work.recovers = [](const RecoveryNews &news) { news.settled(outcome(Result::Failed)); };
+        w.actions.recover();
+        QTRY_VERIFY(offers(w.message(), Choice::TryAgain));
+        w.choose(Choice::TryAgain);
+        QVERIFY(offers(w.message(), Choice::Start) && w.work.calls().isEmpty());
+        w.answers = {outcome(Result::Installed)};
+        w.choose(Choice::Start);
+        SETTLED(w);
+        QCOMPARE(w.asked.last().app, kApp);
+    }
+
     void realAppsInstallUpdateAndGo()
     {
         const QString installers = qEnvironmentVariable("ICESUITE_TEST_INSTALLERS");

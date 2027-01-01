@@ -80,9 +80,9 @@ public:
         if (closeAfter >= 0) std::thread([this] { Sleep(DWORD(closeAfter)); say(QStringLiteral("closing")); stopWaiting(); }).detach();
     }
     void reached(Point p) override { at(kPoints.at(int(p))); }
-    OpenPrograms openUninstallers(const QString &uninstaller, const QString &runFolder) const override
+    OpenPrograms openUninstallers(const QString &uninstaller, const QString &runFolder, quint64 since) const override
     {
-        return told(System::openUninstallers(uninstaller, runFolder));
+        return told(System::openUninstallers(uninstaller, runFolder, since));
     }
     OpenPrograms openPrograms(const QString &folder) const override { return told(System::openPrograms(folder)); }
 

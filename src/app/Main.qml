@@ -143,6 +143,7 @@ ApplicationWindow {
                                 id: words
                                 objectName: "text-" + message.app
                                 focus: true
+                                activeFocusOnTab: true
                                 Accessible.focusable: true
                                 textFormat: Text.PlainText
                                 text: message.text
@@ -219,6 +220,7 @@ ApplicationWindow {
                                     id: heading
                                     objectName: "name-" + row.app
                                     focus: true
+                                    activeFocusOnTab: activeFocus    // no stop of its own, but Tab goes on from here
                                     Accessible.focusable: true
                                     textFormat: Text.PlainText
                                     text: row.name

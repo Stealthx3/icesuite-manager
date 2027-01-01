@@ -230,7 +230,9 @@ private slots:
             QCOMPARE(w.focus(), close);
             w.key(yes);
             QTRY_VERIFY(!w.button(close));
-            QVERIFY2(w.focus().endsWith(kApp), qPrintable(w.focus()));       // back at the app, not nowhere
+            QCOMPARE(w.focus(), QStringLiteral("name-") + kApp);        // back at the app, not nowhere
+            w.key(Qt::Key_Tab);
+            QCOMPARE(w.focus(), action);                 // and on from there
         }
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join(u'\n')));
     }

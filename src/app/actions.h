@@ -46,6 +46,7 @@ public:
     int revision() const { return m_revision; }
     Q_INVOKABLE QString busyText(const QString &app) const;              // empty: nothing goes on
     Q_INVOKABLE bool isDownloading(const QString &app) const;
+    QString signOutReason() const;                                       // empty: a sign-out stops nothing here
     QString closeNotice() const { return m_closeNotice; }
     Message message(const QString &app) const { return m_apps.value(app).message; }
     int number(const QString &app) const { return m_apps.value(app).number; }

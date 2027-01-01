@@ -130,6 +130,10 @@ public:
     // stays, so the next start sorts it out. From any thread.
     void stopWaiting() { m_stop = true; }
     bool stopped() const { return m_stop; }
+    // For a sign-out, restart or shutdown: whether Windows has asked and it isn't settled yet. From any thread.
+    void signOutAsked(bool asked) { m_signOutAsked = asked; }
+    // True also once Windows is at it. An installer that ends now may have been ended by Windows, a moment before us.
+    virtual bool sessionMayEnd() const;
     // While false, closing this program would end an installer or uninstaller midway: the window has to stay. From any thread.
     // Ask this before stopWaiting(). After "can't tell" it may stay false until the program is ended: the window must say so.
     bool mayClose() const { return m_tied == 0; }
@@ -151,6 +155,7 @@ public:
 private:
     QString m_data;
     std::atomic<bool> m_stop{false};
+    std::atomic<bool> m_signOutAsked{false};
     std::atomic<int> m_tied{0};
 };
 

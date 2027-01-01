@@ -334,6 +334,7 @@ Recovery recover(System &system, const RecoveryNews &news)
         for (size_t i = 0; i < pending.size();) {
             const Watch::State state = pending[i].watch->look(system, 0);
             if (state == Watch::State::Running) { ++i; continue; }
+            if (state == Watch::State::Over && endsWithTheSession(system)) return;      // all that is pending stays on record
             std::optional<Outcome> outcome;
             const QString app = pending[i].app;
             {

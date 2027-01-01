@@ -10,6 +10,7 @@
 namespace icesuite {
 
 inline constexpr int kLookEveryMs = 500;
+inline constexpr int kSessionEndsWithinMs = 10 * 1000;
 
 class Watch
 {
@@ -32,6 +33,10 @@ private:
     std::optional<quint32> m_exitCode;
     int m_unknown = 0;
 };
+
+// Something is over while the person's session may be ending too. Then nobody would see a result that is told now, and its record
+// would be gone. So this waits a moment for the end to come. True: it does, and the record must stay for the next start.
+bool endsWithTheSession(const System &system);
 
 struct End {
     bool over = false;                       // false: it can't be told, so nothing of it may be touched

@@ -3,6 +3,7 @@
 
 #include "actions.h"
 #include "catalogmodel.h"
+#include "signout.h"
 #include "feedclient.h"
 
 #include <QCommandLineParser>
@@ -10,6 +11,7 @@
 #include <QTimer>
 
 #include <memory>
+#include <optional>
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
 #include <QQmlApplicationEngine>
@@ -59,6 +61,8 @@ int main(int argc, char *argv[])
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
                      Qt::QueuedConnection);
     engine.loadFromModule("IceSuite.Manager", "Main");
+    std::optional<SignOutNotice> signOut;
+    if (!engine.rootObjects().isEmpty()) signOut.emplace(actions, work, qobject_cast<QWindow *>(engine.rootObjects().first()));
     if (cli.isSet(listAndExit)) {
         const QString out = cli.value(listAndExit);
         auto written = std::make_shared<bool>(false);

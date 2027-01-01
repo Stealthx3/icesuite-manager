@@ -26,6 +26,13 @@ Watch::State Watch::look(const System &system, int waitMs)
     return ++m_unknown < kUnknownLooks ? State::Running : State::CantTell;
 }
 
+bool endsWithTheSession(const System &system)
+{
+    for (int waited = 0; system.sessionMayEnd() && !system.stopped() && waited < kSessionEndsWithinMs; waited += kLookEveryMs)
+        system.pause(kLookEveryMs);
+    return system.sessionMayEnd() && system.stopped();
+}
+
 End waitUntilOver(System &system, InstallerProcess &process, Watch watch, const std::function<void()> &stillRunning)
 {
     auto tied = process.endsWithUs() ? system.stayOpen() : nullptr;
@@ -33,7 +40,9 @@ End waitUntilOver(System &system, InstallerProcess &process, Watch watch, const 
     for (qint64 waited = 0; tied || !system.stopped(); waited += kLookEveryMs) {
         const bool onProcess = watch.waitsForProcess();
         switch (watch.look(system, kLookEveryMs)) {
-        case Watch::State::Over: return {true, watch.exitCode()};
+        case Watch::State::Over:
+            if (endsWithTheSession(system)) return {};
+            return {true, watch.exitCode()};
         case Watch::State::CantTell:
             (void)tied.release();                          // it may still run: this program must stay until the person ends it
             return {};

@@ -2,6 +2,7 @@
 #include "actions.h"
 #include "catalogmodel.h"
 #include "fakework.h"
+#include "signout.h"
 
 #include <QDir>
 #include <QImage>
@@ -17,6 +18,12 @@
 #include <QThread>
 
 #include <atomic>
+#include <optional>
+
+#ifndef NOMINMAX
+#  define NOMINMAX
+#endif
+#include <windows.h>
 
 using namespace icesuite;
 
@@ -55,6 +62,7 @@ struct Shown {
     QQmlApplicationEngine engine;
     QStringList warnings;
     QQuickWindow *window = nullptr;
+    std::optional<SignOutNotice> signOut;
 
     bool open()
     {
@@ -68,12 +76,20 @@ struct Shown {
         engine.loadFromModule("IceSuite.Manager", "Main");
         window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         if (!window) return false;
+        signOut.emplace(actions, work, window);
         QSignalSpy loaded(&client, &FeedClient::finished);
         catalog.refresh();
         return catalog.listing(kApp) == Listing::Loading && loaded.wait(20000);
     }
     QQuickItem *button(const QString &name) const { return find(window->contentItem(), name); }
     QString label(const QString &name) const { QQuickItem *b = button(name); return b ? b->property("text").toString() : QString(); }
+    HWND handle() const { return reinterpret_cast<HWND>(window->winId()); }
+    QString reason() const              // what Windows would show
+    {
+        wchar_t text[512];
+        DWORD size = 512;
+        return ShutdownBlockReasonQuery(handle(), text, &size) ? QString::fromWCharArray(text) : QString();
+    }
     // with the mouse
     bool press(const QString &name) const
     {
@@ -157,6 +173,53 @@ private slots:
         w.window->close();
         QVERIFY(!w.window->isVisible() && w.work.stopped);
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join(u'\n')));
+    }
+
+    // With the messages that Windows sends, but without a real sign-out: that is for the lab guest.
+    void aSignOutIsHeldOnlyWhileSomethingRuns()
+    {
+        Shown w;
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        w.work.installs = [&](const InstallRequest &r, const std::function<void()> &) -> Work::Done { w.waitForGo(); return Outcome{Result::Installed, r.app, r.release.version, 0}; };
+        DWORD level = 0, flags = 0;
+        QVERIFY(GetProcessShutdownParameters(&level, &flags));
+        QVERIFY(level > 0x280);                          // before the installers
+        QVERIFY(w.reason().isEmpty());
+        QVERIFY(SendMessageW(w.handle(), WM_QUERYENDSESSION, 0, 0) != 0);
+        SendMessageW(w.handle(), WM_ENDSESSION, FALSE, 0);
+        QVERIFY(!w.work.signOut);
+
+        w.actions.askInstall(kApp);
+        w.actions.choose(kApp, w.actions.number(kApp), int(Choice::Start));
+        QTRY_VERIFY(w.work.calls().size() == 2);         // downloaded, and now installing
+        QVERIFY2(w.reason().startsWith(QStringLiteral("Installing ")) && w.reason().contains(QStringLiteral("can stop halfway")), qPrintable(w.reason()));
+        QCOMPARE(SendMessageW(w.handle(), WM_QUERYENDSESSION, 0, LPARAM(ENDSESSION_LOGOFF)), LRESULT(0));
+        QVERIFY(w.work.signOut);
+        SendMessageW(w.handle(), WM_ENDSESSION, FALSE, 0);                          // the person stays
+        QVERIFY(!w.work.signOut && !w.work.stopped);
+        QVERIFY(SendMessageW(w.handle(), WM_QUERYENDSESSION, 0, LPARAM(ENDSESSION_CRITICAL)) != 0);
+        QVERIFY(w.work.signOut);                         // can't be held, but the core must know
+
+        // the end itself, given to the notice alone: Qt would end this test
+        MSG end{};
+        end.message = WM_ENDSESSION;
+        end.wParam = TRUE;
+        qintptr answer = 0;
+        QVERIFY(!w.signOut->nativeEventFilter("windows_generic_MSG", &end, &answer));
+        QVERIFY(w.work.stopped);
+
+        w.go = true;
+        QTRY_VERIFY(w.actions.busyText(kApp).isEmpty());
+        QTRY_VERIFY(w.reason().isEmpty() && !w.work.signOut);
+        QVERIFY(SendMessageW(w.handle(), WM_QUERYENDSESSION, 0, 0) != 0);
+    }
+
+    void theReasonIsShort()
+    {
+        const QString one = whyToStaySignedIn({}, {QString(300, u'x')}), two = whyToStaySignedIn({QStringLiteral("a")}, {QStringLiteral("b")});
+        QVERIFY(one.startsWith(QStringLiteral("Removing x")) && one.size() < MAX_STR_BLOCKREASON);
+        QVERIFY(two.startsWith(QStringLiteral("Installing or removing 2 apps")));
+        QVERIFY(whyToStaySignedIn({}, {}).isEmpty());
     }
 
     // For people to look at; CI keeps them. What they show is checked above and in tst_actions.

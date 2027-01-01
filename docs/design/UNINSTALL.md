@@ -55,8 +55,13 @@ uninstaller verified: it runs with the person's own rights, so it can do nothing
 5. Close our handles on `.exe` and `.dat`, let it go, and **untie it from the job at once**. From then on, closing or
    crashing the manager doesn't stop it. If untying fails, the job stays open and the window refuses to close until it is over
    (`System::mayClose()`, asked before `stopWaiting()`).
-6. Not built yet: while this runs, ask Windows to hold a sign-out or shutdown, with "Removing *App*", set from
-   the window's own thread. The person can override that, so section 5 must cope with a stop at any point.
+6. While this runs, and while an app is being installed, the window asks Windows to hold a sign-out, restart or shutdown and
+   gives the reason (`src/app/signout.*`). Windows only shows it: the person can go on anyway, and a forced one doesn't ask at
+   all. So section 5 must cope with a stop at any point. Two things keep the record for the next start:
+   - The manager asks to be ended before the programs it started (shutdown level 0x3FF, theirs is 0x280). **(measure in the lab)**
+   - If the program ends while a sign-out is pending, the manager waits up to 10 seconds before it judges. If its own end comes
+     in that time, it judges nothing and the record stays. Otherwise the result is told as usual.
+   Not covered: after the window was closed and opened again, an install that still runs from before isn't held, only recovered.
 
 **Over** means all three are gone: the process we started, anything running from that exact uninstaller file, and
 anything running from the private TEMP. Inno 6.7.0 does the work in `_unins.tmp` in a subfolder of TEMP. The app's other
@@ -197,4 +202,5 @@ password) and whether the manager still sees it; sign-out and power cut in the m
 
 ## 10. Order
 1. Core: `prepareRemoval()`, `runRemoval()`, the record's kind, `recover()`. Done.
-2. The window: install, update, remove and repair. Done. The sign-out notice follows in its own PR.
+2. The window: install, update, remove and repair. Done.
+3. The sign-out notice. Done; a real sign-out is for the lab.

@@ -98,6 +98,15 @@ QString Actions::busyText(const QString &app) const
     }
     return {};
 }
+QString Actions::signOutReason() const
+{
+    QStringList installing, removing;
+    for (auto it = m_apps.cbegin(); it != m_apps.cend(); ++it) {
+        if (it->doing == Doing::Installing) installing << m_offers.name(it.key());
+        if (it->doing == Doing::Removing) removing << m_offers.name(it.key());
+    }
+    return whyToStaySignedIn(installing, removing);
+}
 bool Actions::isDownloading(const QString &app) const { return m_apps.value(app).doing == Doing::Downloading; }
 
 void Actions::askInstall(const QString &app)

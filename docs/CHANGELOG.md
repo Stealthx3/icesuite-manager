@@ -34,3 +34,5 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - P1c: the window installs, updates, repairs and removes an app for one user. It asks before anything starts, says what came of
   it and offers what helps. At the start it tells what an earlier run left unfinished. An old removal is named with its folder
   before it can be forgotten.
+  While an app is being installed or removed, Windows is asked to hold a sign-out or shutdown, with the reason. The person can
+  go on anyway; the record then stays for the next start. CI keeps pictures of the window.

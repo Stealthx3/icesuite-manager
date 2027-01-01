@@ -59,7 +59,7 @@ struct Window {
     Inventory now;
     QStringList versions{QStringLiteral("1.0.0")};       // on the channel, the newest first
     QByteArray checksum{"old"};
-    bool isSigned = true;
+    bool isSigned = false;
     Actions actions{work, {[this](const QString &app, const QString &version) -> std::optional<InstallRequest> {
                                if (versions.isEmpty()) return std::nullopt;
                                InstallRequest r = requestFor(app, versions.contains(version) ? version : versions.first());
@@ -635,6 +635,7 @@ private slots:
     void tryingAgainAsksWhenItIsNoLongerSigned()
     {
         Window w;
+        w.isSigned = true;
         w.answers = {no(Refusal::CheckFailed)};
         w.actions.askInstall(kApp);
         QVERIFY(!w.message().text.contains(QStringLiteral("isn't signed")));

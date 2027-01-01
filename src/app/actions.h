@@ -28,7 +28,7 @@ class MessageList : public QAbstractListModel
 {
     Q_OBJECT
 public:
-    enum Role { AppRole = Qt::UserRole + 1, NumberRole, NameRole, TextRole, FolderRole, OffersRole };
+    enum Role { AppRole = Qt::UserRole + 1, NumberRole, NameRole, TextRole, FolderRole, OffersRole, ErrorRole, CarefulRole };
     using QAbstractListModel::QAbstractListModel;
     int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
     QVariant data(const QModelIndex &index, int role) const override;

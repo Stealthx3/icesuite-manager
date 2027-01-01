@@ -82,9 +82,11 @@ QVariant MessageList::data(const QModelIndex &index, int role) const
     case NameRole: return r.name;
     case TextRole: return r.message.text;
     case FolderRole: return r.message.folder;
+    case ErrorRole: return r.message.isError;
+    case CarefulRole: return r.message.isCareful;
     case OffersRole: {
         QVariantList offers;
-        for (const Offer &o : r.message.offers) offers << QVariantMap{{QStringLiteral("choice"), int(o.choice)}, {QStringLiteral("label"), o.label}};
+        for (const Offer &o : r.message.offers) offers << QVariantMap{{QStringLiteral("choice"), int(o.choice)}, {QStringLiteral("label"), o.label}, {QStringLiteral("isNo"), o.choice == Choice::Dismiss}};
         return offers;
     }
     }
@@ -92,7 +94,8 @@ QVariant MessageList::data(const QModelIndex &index, int role) const
 }
 QHash<int, QByteArray> MessageList::roleNames() const
 {
-    return {{AppRole, "app"}, {NumberRole, "number"}, {NameRole, "name"}, {TextRole, "text"}, {FolderRole, "folder"}, {OffersRole, "offers"}};
+    return {{AppRole, "app"}, {NumberRole, "number"}, {NameRole, "name"}, {TextRole, "text"}, {FolderRole, "folder"}, {OffersRole, "offers"},
+            {ErrorRole, "isError"}, {CarefulRole, "isCareful"}};
 }
 void MessageList::put(const QString &app, int number, const QString &name, const Message &message)
 {

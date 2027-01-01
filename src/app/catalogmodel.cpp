@@ -38,8 +38,8 @@ CatalogModel::CatalogModel(FeedClient *client, QObject *parent) : QAbstractListM
         allChanged();            // one whose feed didn't come isn't loading any more
         if (m_failed) return;    // keep the reason on screen
         const int n = int(m_client->index().apps.size());
-        setStatus(m_client->problems().isEmpty() ? tr("%n app(s) on the channel", nullptr, n)
-                                                 : tr("%n app(s); %1", nullptr, n).arg(m_client->problems().join(u"\n")));
+        const QString apps = n == 1 ? tr("1 app on the channel") : tr("%1 apps on the channel").arg(n);
+        setStatus((QStringList{apps} + m_client->problems()).join(u'\n'));
     });
     connect(client, &FeedClient::failed, this, [this](const QString &message) {
         m_failed = true;

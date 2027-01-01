@@ -42,6 +42,15 @@ ApplicationWindow {
 
     // Enter works like the space bar, as people expect on Windows. A key that is held down never presses anything.
     component PushButton: Button {
+        id: push
+        // The style shows the keyboard only after a Tab; here it is often put somewhere for the person.
+        background: Rectangle {
+            implicitWidth: 100
+            implicitHeight: 40
+            color: push.down ? push.palette.mid : push.flat && !push.hovered ? "transparent" : push.palette.button
+            border.color: "#0b5394"
+            border.width: push.activeFocus ? 3 : 0
+        }
         Keys.onPressed: event => {
             const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
             if (!enter && event.key !== Qt.Key_Space) { event.accepted = false; return }
@@ -132,18 +141,36 @@ ApplicationWindow {
                         required property string text
                         required property string folder
                         required property var offers
-                        function announce() { words.Accessible.announce(text) }
+                        required property bool isError
+                        required property bool isCareful
+                        readonly property string spoken: isError ? qsTr("Error: %1").arg(text) : text
+                        function announce() { words.Accessible.announce(spoken) }
                         objectName: "message-" + app
                         width: saidColumn.width
-                        background: Rectangle { color: "#eef4fb"; border.color: "#5b8db8"; border.width: words.activeFocus ? 2 : 1; radius: 4 }
+                        background: Rectangle { color: message.isError ? "#fdf1f0" : "#eef4fb"; border.color: message.isError ? "#a4262c" : "#5b8db8"; border.width: words.activeFocus ? 2 : 1; radius: 4 }
                         ColumnLayout {
                             anchors.fill: parent
+                            RowLayout {
+                                visible: message.isError
+                                spacing: 6
+                                Rectangle {
+                                    implicitWidth: 18
+                                    implicitHeight: 18
+                                    radius: 9
+                                    color: "#a4262c"
+                                    Label { anchors.centerIn: parent; text: "!"; color: "white"; font.bold: true; Accessible.ignored: true }
+                                }
+                                Label { objectName: "error-" + message.app; textFormat: Text.PlainText; text: qsTr("Error"); color: "#a4262c"; font.bold: true; Accessible.ignored: true }
+                            }
                             // The keyboard comes here first, so that it is read before anything is pressed. Tab goes on to the buttons.
+                            // A careful question starts on its no instead.
                             Label {
                                 id: words
                                 objectName: "text-" + message.app
-                                focus: true
+                                focus: !message.isCareful
                                 activeFocusOnTab: true
+                                Accessible.role: message.isError ? Accessible.AlertMessage : Accessible.StaticText
+                                Accessible.name: message.spoken
                                 Accessible.focusable: true
                                 textFormat: Text.PlainText
                                 text: message.text
@@ -169,6 +196,11 @@ ApplicationWindow {
                                         objectName: "choice-" + message.app + "-" + modelData.choice
                                         text: modelData.label
                                         Accessible.description: message.name
+                                        // The no of a careful question: the keyboard starts here once it takes keys, and the question is said.
+                                        readonly property bool startsHere: message.isCareful && modelData.isNo
+                                        property bool said: false
+                                        focus: startsHere
+                                        onActiveFocusChanged: if (activeFocus && startsHere && !said) { said = true; message.announce() }
                                         enabled: !settling.running
                                         onClicked: actions.choose(message.app, message.number, modelData.choice)
                                     }

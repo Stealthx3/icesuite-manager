@@ -72,8 +72,9 @@ With the shipped program itself, as an ordinary user, by a person at the guest's
 - The window closed during a download, an install and a removal. The manager killed, then what it says at the next start.
 - An app that is installed for everyone. The manager started as administrator.
 - Everything with the keyboard only, and with Narrator.
-- A real sign-out during an install and during a removal, once the sign-out notice is in: what Windows shows, and whether the
-  manager is ended before the installer.
+- A real sign-out during an install and during a removal: what Windows shows, and whether the manager is ended before the
+  installer. Once with "sign out anyway" in the middle, once cancelled, and once with more than 10 seconds of waiting on
+  Windows' screen. Then a forced shutdown (`shutdown /s /f`), which doesn't ask the manager.
 
 ## What it doesn't do
 - **Nobody and nothing answers a prompt.** "No answer" should end as a refusal when Windows gives up; a click on "No" isn't

@@ -55,6 +55,7 @@ QByteArray Record::toBytes() const
     if (kind == Kind::Removal) {
         o[QStringLiteral("uninstaller")] = uninstaller;
         o[QStringLiteral("unfinished")] = unfinished;
+        o[QStringLiteral("repaired")] = repaired;
     } else if (!unfinishedRemoval.isEmpty()) {
         o[QStringLiteral("unfinishedRemoval")] = QJsonDocument::fromJson(unfinishedRemoval).object();
     }
@@ -78,6 +79,7 @@ std::optional<Record> Record::fromBytes(const QByteArray &bytes)
     if (r.kind == Kind::Removal) {
         r.uninstaller = o.value(u"uninstaller").toString();
         r.unfinished = o.value(u"unfinished").toBool();
+        r.repaired = r.unfinished && o.value(u"repaired").toBool();
         // a broken entry may hold no usable version; it is never shown then
         if (!isValidVersion(r.version)) r.version.clear();
         if (!isUninstallerPath(r.uninstaller) || !(r.folder.isEmpty() || isRunFolderName(r.folder)) || (r.unfinished && !r.folder.isEmpty())) return std::nullopt;

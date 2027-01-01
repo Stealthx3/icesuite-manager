@@ -37,7 +37,8 @@ struct End {
     bool over = false;                       // false: it can't be told, so nothing of it may be touched
     std::optional<quint32> exitCode;         // only when the program we started did all of the work
 };
-// Waits as long as it takes, unless the window closes. `stillRunning` is called once, after System::patienceMs().
+// Waits as long as it takes, unless the window closes. One that Windows would end with us is waited for even then.
+// `stillRunning` is called once, after System::patienceMs().
 End waitUntilOver(System &system, InstallerProcess &process, Watch watch, const std::function<void()> &stillRunning);
 
 } // namespace icesuite

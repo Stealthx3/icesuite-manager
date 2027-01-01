@@ -58,6 +58,13 @@ std::optional<Refused> refusedForState(const System &system, const Inventory &no
     return std::nullopt;
 }
 
+// The app of an unfinished removal has no entry, but may still run from its old folder.
+std::optional<Refused> refusedForRepair(const System &system, const QByteArray &unfinishedRemoval, bool personSaysClosed)
+{
+    const auto removal = Record::fromBytes(unfinishedRemoval);
+    return removal ? refusedIfOpen(system, folderOf(removal->uninstaller), personSaysClosed) : std::nullopt;
+}
+
 // Whether a restart would delete or replace something in the app's folder. False for changes that an earlier restart left
 // alone, and when the list can't be read: this must never block for good.
 bool restartChanges(System &system, const QString &app, const QString &folder)
@@ -67,20 +74,29 @@ bool restartChanges(System &system, const QString &app, const QString &folder)
     return !here.isEmpty() && !system.outlivedARestart(app, here);
 }
 
+bool isThere(Result r) { return r == Result::Installed || r == Result::InstalledRestartNeeded || r == Result::SeemsInstalled; }
+
 // The result of an install that is over, then the clean-up. While the app is locked.
 Outcome judged(System &system, const QString &app, const Record &record, std::optional<quint32> exitCode)
 {
     const Inventory after = system.installed(app);
     Outcome o{judge(record.before, after, record.version, exitCode), app, record.version, exitCode};
-    o.removalWaits = !record.unfinishedRemoval.isEmpty();
-    if (o.result == Result::Installed || o.result == Result::InstalledRestartNeeded || o.result == Result::SeemsInstalled)
+    const auto removal = Record::fromBytes(record.unfinishedRemoval);
+    o.removalWaits = removal.has_value();
+    if (isThere(o.result)) {
         for (const InstalledApp &a : after.entries) o.restart |= restartChanges(system, app, a.location);
+        if (removal) o.oldFolder = oldFolderOf(*removal, after);
+    }
     return o;
 }
-// The record goes last, so that a crash before only repeats the judging. A removal that this install repaired is there again.
-void dropRecord(System &system, const QString &app, const Record &record)
+// The record goes last, so that a crash before only repeats the judging. A removal that this install repaired is there again. If
+// that can't be written, this record stays with the removal inside, and the next start tries again.
+void dropRecord(System &system, const QString &app, const Record &record, bool repaired = false)
 {
-    if (record.unfinishedRemoval.isEmpty() || !system.saveRecord(app, record.unfinishedRemoval)) system.removeRecord(app);
+    auto removal = Record::fromBytes(record.unfinishedRemoval);
+    if (!removal) { system.removeRecord(app); return; }
+    removal->repaired |= repaired;
+    system.saveRecord(app, removal->toBytes());
 }
 
 } // namespace
@@ -124,17 +140,27 @@ std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequ
     p.m_arguments = *arguments;
     p.m_lock = system.lockApp(r.app);
     if (!p.m_lock) return Refused{Refusal::Busy, {}};
+    std::optional<Record> unfinished;                      // a removal that stopped halfway
     if (const StoredRecord stored = system.readRecord(r.app); stored.state != StoredRecord::Missing) {
         const auto record = stored.state == StoredRecord::Read ? Record::fromBytes(stored.bytes) : std::nullopt;
         if (!record || !record->unfinished) return Refused{Refusal::Unfinished, {}};
-        if (!r.personWantsRepair) return Refused{Refusal::RemovalUnfinished, {}};
-        p.m_unfinishedRemoval = stored.bytes;
+        unfinished = record;
     }
 
     // 3. what is there now
     p.m_before = system.installed(r.app);
     p.m_personSaysClosed = r.personSaysClosed;
+    if (unfinished && !r.personWantsRepair) {
+        if (!p.m_before.isKnown()) return Refused{Refusal::CantReadInstalled, p.m_before.error};
+        // installed again by hand: that is an answer, and the removal is forgotten
+        if (judgeRemoval(unfinished->before, p.m_before, {}) != Result::InstalledAgain) return Refused{Refusal::RemovalUnfinished, {}};
+        if (unfinished->repaired) return Refused{Refusal::AppIsBack, {}};
+        system.removeRecord(r.app);
+        unfinished.reset();
+    }
+    if (unfinished) p.m_unfinishedRemoval = unfinished->toBytes();
     if (auto no = refusedForState(system, p.m_before, r.personSaysClosed)) return *no;
+    if (auto no = refusedForRepair(system, p.m_unfinishedRemoval, r.personSaysClosed)) return *no;
     for (const InstalledApp &a : p.m_before.entries) {
         const InstalledState state = compareInstalled(a.version, r.release.version);
         if ((state == InstalledState::NewerThanOffered || state == InstalledState::UnknownVersion) && !r.personAskedForOlder)
@@ -174,6 +200,7 @@ struct Runner {
         if (auto no = refusedForElevation(system)) return *no;
         const Inventory now = system.installed(p.m_app);
         if (auto no = refusedForState(system, now, p.m_personSaysClosed)) return *no;
+        if (auto no = refusedForRepair(system, p.m_unfinishedRemoval, p.m_personSaysClosed)) return *no;
         if (now.entries != p.m_before.entries) return Refused{Refusal::Changed, {}};
 
         if (system.stopped()) return Refused{Refusal::Closing, {}};
@@ -217,7 +244,7 @@ struct Runner {
         const Outcome outcome = judged(system, p.m_app, record, end.exitCode);
         system.reached(System::Point::Judged);
         p.removeFolder();
-        dropRecord(system, p.m_app, record);
+        dropRecord(system, p.m_app, record, isThere(outcome.result));
         return outcome;
     }
 };
@@ -252,12 +279,14 @@ Recovery recover(System &system, const RecoveryNews &news)
     };
     std::vector<Pending> pending;
     QSet<QString> owned;                                   // folders that a record speaks for
-    bool allNamed = true;                                  // false: a newer manager's record speaks for one we can't tell
+    bool allNamed = true;                                  // false: a record speaks for one we can't tell
     std::vector<std::pair<QString, std::unique_ptr<Hold>>> damaged;
     std::vector<Unresolved> stuck;
     for (const QString &app : system.recordedApps()) {
         auto lock = system.lockApp(app);
-        // read it only now: until we had the lock, another manager could still finish with it
+        // Another manager is at it. Its record isn't even opened, because that could keep it from being replaced. So nobody knows
+        // which folder is its own, and no leftovers are deleted this time.
+        if (!lock) { allNamed = false; continue; }
         const StoredRecord stored = system.readRecord(app);
         const auto record = stored.state == StoredRecord::Read ? Record::fromBytes(stored.bytes) : std::nullopt;
         if (record && !record->folder.isEmpty()) owned << record->folder;
@@ -267,7 +296,7 @@ Recovery recover(System &system, const RecoveryNews &news)
             owned << newerFolder;
             allNamed &= isRunFolderName(newerFolder);
         }
-        if (!lock || stored.state == StoredRecord::Missing) continue;    // another manager is at it, or was
+        if (stored.state == StoredRecord::Missing) continue;              // another manager finished with it just now
         if (stored.state == StoredRecord::Unreadable) { stuck.push_back({app, Unresolved::RecordClosed}); continue; }
         if (newer) { stuck.push_back({app, Unresolved::NewerManager}); continue; }
         if (!record) { damaged.emplace_back(app, std::move(lock)); continue; }
@@ -300,7 +329,7 @@ Recovery recover(System &system, const RecoveryNews &news)
                     } else {
                         outcome = judged(system, app, p.record, exitCode);
                         system.removeRunFolder(p.record.folder);
-                        dropRecord(system, app, p.record); // before its lock goes, with p
+                        dropRecord(system, app, p.record, isThere(outcome->result));   // before its lock goes, with p
                     }
                     owned.remove(p.record.folder);
                 }

@@ -28,13 +28,15 @@ Watch::State Watch::look(const System &system, int waitMs)
 
 End waitUntilOver(System &system, InstallerProcess &process, Watch watch, const std::function<void()> &stillRunning)
 {
-    const auto tied = process.endsWithUs() ? system.stayOpen() : nullptr;
+    auto tied = process.endsWithUs() ? system.stayOpen() : nullptr;
     bool told = false;
-    for (qint64 waited = 0; !system.stopped(); waited += kLookEveryMs) {
+    for (qint64 waited = 0; tied || !system.stopped(); waited += kLookEveryMs) {
         const bool onProcess = watch.waitsForProcess();
         switch (watch.look(system, kLookEveryMs)) {
         case Watch::State::Over: return {true, watch.exitCode()};
-        case Watch::State::CantTell: return {};
+        case Watch::State::CantTell:
+            (void)tied.release();                          // it may still run: this program must stay until the person ends it
+            return {};
         case Watch::State::Running: break;
         }
         if (!told && waited + kLookEveryMs >= system.patienceMs()) {

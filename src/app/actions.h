@@ -43,6 +43,7 @@ public:
     void recover();                                                      // at the start, once the catalog's names are known; only once
 
     QVariantList messages() const;
+    int messageCount() const { return int(m_order.size()); }
     int revision() const { return m_revision; }
     Q_INVOKABLE QString busyText(const QString &app) const;              // empty: nothing goes on
     Q_INVOKABLE bool isDownloading(const QString &app) const;

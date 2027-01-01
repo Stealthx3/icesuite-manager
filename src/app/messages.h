@@ -51,7 +51,7 @@ Message about(const icesuite::Unresolved &unresolved, const QString &name);
 
 // Before anything starts. `installed`: the version that is there, if that is known.
 enum class Install { New, Update, Repair, RepairToRemove };
-Message askToInstall(Install what, const QString &name, const QString &version, const QString &installed);
+Message askToInstall(Install what, const QString &name, const QString &version, const QString &installed, bool isSigned);
 Message askToRemove(const QString &name, const QString &installed);
 Message stillThere(const QString &name);                 // an earlier installer or uninstaller that doesn't end
 Message notCheckedYet(const QString &name);              // an old record, before recovery has looked at it

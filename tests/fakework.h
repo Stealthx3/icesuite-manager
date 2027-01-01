@@ -15,7 +15,7 @@ public:
     std::function<Done(const icesuite::InstallRequest &, const std::function<void()> &)> installs;
     std::function<Done(const icesuite::RemovalRequest &, const std::function<void()> &)> removes;
     std::function<void(const icesuite::RecoveryNews &)> recovers;
-    std::optional<icesuite::Refused> wontForget;
+    std::optional<icesuite::Refused> wontForget, atOnce;
     std::atomic<bool> closable{true}, stopped{false}, signOut{false};
     QString fetchError;
     bool neverArrives = false;
@@ -27,6 +27,7 @@ public:
     Done remove(const icesuite::RemovalRequest &r, const std::function<void()> &stillRunning) override { note(QStringLiteral("remove ") + r.app); return removes(r, stillRunning); }
     std::optional<icesuite::Refused> forget(const QString &app) override { note(QStringLiteral("forget ") + app); return wontForget; }
     void recover(const icesuite::RecoveryNews &news) override { if (recovers) recovers(news); }
+    std::optional<icesuite::Refused> refusedAtOnce() const override { return atOnce; }
     bool mayClose() const override { return closable; }
     void stopWaiting() override { stopped = true; }
     void signOutAsked(bool asked) override { signOut = asked; }

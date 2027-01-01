@@ -56,9 +56,12 @@ struct Window {
     FakeWork work;
     Inventory now;
     QStringList versions{QStringLiteral("1.0.0")};       // on the channel, the newest first
+    QByteArray checksum{"old"};
     Actions actions{work, {[this](const QString &app, const QString &version) -> std::optional<InstallRequest> {
                                if (versions.isEmpty()) return std::nullopt;
-                               return requestFor(app, versions.contains(version) ? version : versions.first());
+                               InstallRequest r = requestFor(app, versions.contains(version) ? version : versions.first());
+                               r.installer.sha256 = checksum;
+                               return r;
                            },
                            [](const QString &app) { return app == kApp ? QStringLiteral("Live Test") : app; },
                            [this](const QString &) { return now; }, [this](const QString &) { return listing; }}};
@@ -382,7 +385,7 @@ private slots:
         w.actions.recover();
         QTRY_VERIFY(w.message().text.contains(QStringLiteral("still running")));
         go = true;
-        QTRY_COMPARE(w.actions.messages().size(), 2);
+        QTRY_COMPARE(w.actions.messageCount(), 2);
         QVERIFY(offers(w.message(), Choice::Keep));
         QVERIFY(w.actions.message(gone).text.contains(QStringLiteral("Update IceSuite Manager")));
         w.choose(Choice::Keep);                          // its record is gone already: no call that could fail
@@ -475,8 +478,8 @@ private slots:
         QTRY_VERIFY(offers(w.message(), Choice::InstallAnyway));
         QVERIFY(w.message().text.contains(QStringLiteral("2.0.0")) && w.message().text.contains(QStringLiteral("offered here is 1.0.0")));
         QCOMPARE(w.message().offers.first().label, QStringLiteral("Install 1.0.0"));
-        QVERIFY(askToInstall(Install::RepairToRemove, kApp, QStringLiteral("1.0.0"), QStringLiteral("1.0.0")).text.contains(QStringLiteral("1.0.0")));
-        QVERIFY(askToInstall(Install::Repair, kApp, QStringLiteral("1.0.0"), {}).text.contains(QStringLiteral("1.0.0")));
+        QVERIFY(askToInstall(Install::RepairToRemove, kApp, QStringLiteral("1.0.0"), QStringLiteral("1.0.0"), false).text.contains(QStringLiteral("1.0.0")));
+        QVERIFY(askToInstall(Install::Repair, kApp, QStringLiteral("1.0.0"), {}, false).text.contains(QStringLiteral("1.0.0")));
         QVERIFY(askToRemove(kApp, {}).text.contains(QStringLiteral("version isn't known")));
     }
 
@@ -551,6 +554,115 @@ private slots:
         QVERIFY(busy.text.contains(QStringLiteral("is going on")) && !busy.text.contains(QStringLiteral("Restart")));
         QVERIFY(offers(busy, Choice::Forget));
         QVERIFY(cantForget(kApp, no(Refusal::Unfinished)).text.contains(QStringLiteral("Restart your PC")));
+    }
+
+    // After a refresh the channel may have put the checksum right, or offer another version.
+    void tryingAgainTakesTheCurrentList()
+    {
+        Window w;
+        w.answers = {no(Refusal::CheckFailed), no(Refusal::CheckFailed)};
+        w.actions.askInstall(kApp);
+        w.choose(Choice::Start);
+        QTRY_VERIFY(offers(w.message(), Choice::TryAgain));
+        w.checksum = "new";
+        w.choose(Choice::TryAgain);
+        QTRY_COMPARE(w.asked.size(), 2);
+        QCOMPARE(w.asked[0].installer.sha256, QByteArray("old"));
+        QCOMPARE(w.asked[1].installer.sha256, QByteArray("new"));
+        QTRY_VERIFY(offers(w.message(), Choice::TryAgain));
+        w.versions.prepend(QStringLiteral("1.1.0"));
+        w.work.clear();
+        w.choose(Choice::TryAgain);                      // nobody has said yes to that one
+        QVERIFY(w.quiet() && w.work.calls().isEmpty());
+        QVERIFY(offers(w.message(), Choice::Start) && w.message().text.contains(QStringLiteral("1.1.0")));
+    }
+
+    void aRepairTriedAgainStaysARepair()
+    {
+        Window w;
+        w.versions = {QStringLiteral("2.0.0"), QStringLiteral("1.0.0")};
+        w.now.entries = {entry(QStringLiteral("1.0.0"))};
+        w.answers = {no(Refusal::AppIsOpen), outcome(Result::Installed)};
+        w.actions.askRepair(kApp);
+        w.choose(Choice::Start);
+        QTRY_VERIFY(offers(w.message(), Choice::TryAgain));
+        w.choose(Choice::TryAgain);
+        QTRY_COMPARE(w.asked.size(), 2);
+        QVERIFY(w.asked[1].personWantsRepair);
+        QCOMPARE(w.asked[1].release.version, QStringLiteral("1.0.0"));
+        SETTLED(w);
+    }
+
+    void anAdministratorIsRefusedBeforeTheDownload()
+    {
+        Window w;
+        w.work.atOnce = no(Refusal::StartedElevated);
+        w.actions.askInstall(kApp);
+        QVERIFY2(w.message().text.contains(QStringLiteral("runs as administrator")), qPrintable(w.message().text));
+        QVERIFY(!offers(w.message(), Choice::Start));
+        w.choose(Choice::Dismiss);
+        w.actions.askRemove(kApp);
+        QVERIFY(w.message().text.contains(QStringLiteral("runs as administrator")) && !offers(w.message(), Choice::Start));
+        QVERIFY(w.work.calls().isEmpty());
+    }
+
+    // One app's installer may run for hours. What is known about the others is told meanwhile.
+    void oneThatStillRunsHidesNothingAboutTheOthers()
+    {
+        const QString running = QStringLiteral("running"), skipped = QStringLiteral("skipped");
+        std::atomic<bool> go{false}, late{false};
+        Window w;
+        w.work.recovers = [&](const RecoveryNews &news) {
+            news.unresolved({kApp, Unresolved::MayStillRun});
+            if (news.looked) news.looked({skipped}, {running});
+            while (!late && !w.work.stopped) QThread::msleep(10);
+            news.stillRunning(running);
+            while (!go && !w.work.stopped) QThread::msleep(10);
+        };
+        w.actions.recover();
+        QTRY_VERIFY(w.message().text.contains(QStringLiteral("Restart your PC")));
+        const auto trying = [&](const QString &app) {
+            w.answers = {no(Refusal::Unfinished)};
+            w.actions.askInstall(app);
+            w.actions.choose(app, w.actions.number(app), int(Choice::Start));
+            (void)QTest::qWaitFor([&] { return w.answers.isEmpty() && w.actions.busyText(app).isEmpty() && !w.actions.message(app).isEmpty(); });
+            return w.actions.message(app).text;
+        };
+        QString text = trying(kApp);
+        QVERIFY2(text.contains(QStringLiteral("Restart your PC")), qPrintable(text));
+        text = trying(running);
+        QVERIFY2(text.contains(QStringLiteral("still being checked")), qPrintable(text));
+        late = true;
+        QTRY_VERIFY(w.actions.message(running).text.contains(QStringLiteral("still running")));
+        text = trying(running);
+        QVERIFY2(text.contains(QStringLiteral("still running")), qPrintable(text));
+        text = trying(skipped);                          // opening the manager again is enough
+        QVERIFY2(text.contains(QStringLiteral("open it again")) && !text.contains(QStringLiteral("Restart")), qPrintable(text));
+        go = true;
+    }
+
+    // A refusal changed nothing, so what recovery found is still true. Its record is gone: nobody else would tell it.
+    void aRefusalKeepsWhatRecoveryFound()
+    {
+        Window w;
+        Outcome left = outcome(Result::RemovedFilesLeft, Record::Kind::Removal);
+        left.oldFolder = kFolder;
+        w.work.recovers = [&](const RecoveryNews &news) { news.settled(left); news.unresolved({QStringLiteral("other"), Unresolved::MayStillRun}); };
+        w.actions.askInstall(kApp);
+        w.actions.recover();
+        QTRY_VERIFY(!w.actions.message(QStringLiteral("other")).isEmpty());
+        w.answers = {no(Refusal::AppIsOpen)};
+        w.choose(Choice::Start);
+        QTRY_VERIFY(w.message().text.contains(QStringLiteral("is open")));
+        w.choose(Choice::Dismiss);
+        QCOMPARE(w.message().folder, kFolder);
+        QVERIFY(offers(w.message(), Choice::OpenFolder));
+    }
+
+    void onlyAnUnsignedAppIsCalledThat()
+    {
+        QVERIFY(askToInstall(Install::New, kApp, QStringLiteral("1.0.0"), {}, false).text.contains(QStringLiteral("isn't signed yet")));
+        QVERIFY(!askToInstall(Install::New, kApp, QStringLiteral("1.0.0"), {}, true).text.contains(QStringLiteral("signed")));
     }
 
     void realAppsInstallUpdateAndGo()

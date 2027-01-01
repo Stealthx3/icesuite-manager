@@ -28,6 +28,8 @@ public:
     void refresh();                          // fetch the index, then every app's feed
     bool isBusy() const { return m_pending > 0; }
 
+    bool isOld() const { return m_old; }     // the last refresh failed: what is here came with an earlier one
+
     const ChannelIndex &index() const { return m_index; }
     const QHash<QString, AppFeed> &feeds() const { return m_feeds; }
     const QStringList &problems() const { return m_problems; }
@@ -51,6 +53,7 @@ private:
     QHash<QString, AppFeed> m_feeds;
     QStringList m_problems;
     int m_pending = 0;
+    bool m_old = false;
     quint64 m_generation = 0;                // replies from an older refresh are ignored
 };
 

@@ -24,6 +24,9 @@ public:
     virtual std::optional<icesuite::Refused> forget(const QString &app) = 0;          // nothing: it is forgotten
     virtual void recover(const icesuite::RecoveryNews &news) = 0;
 
+    // At once, before anything is asked or fetched: why this program can't install or remove anything.
+    virtual std::optional<icesuite::Refused> refusedAtOnce() const = 0;
+
     // From any thread.
     virtual bool mayClose() const = 0;
     virtual void stopWaiting() = 0;
@@ -47,6 +50,7 @@ public:
     Done remove(const icesuite::RemovalRequest &request, const std::function<void()> &stillRunning) override;
     std::optional<icesuite::Refused> forget(const QString &app) override;
     void recover(const icesuite::RecoveryNews &news) override;
+    std::optional<icesuite::Refused> refusedAtOnce() const override { return refusedForElevation(m_system); }
     bool mayClose() const override { return m_system.mayClose(); }
     void stopWaiting() override { m_system.stopWaiting(); }
     void signOutAsked(bool asked) override { m_system.signOutAsked(asked); }

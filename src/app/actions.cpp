@@ -129,7 +129,7 @@ void Actions::ask(const QString &app, Install what)
     if (!request) { say(app, nothingOffered(m_offers.name(app), m_offers.listing(app))); return; }
     a.install = *request;
     a.install.personWantsRepair = repair;
-    say(app, askToInstall(what, m_offers.name(app), request->release.version, installed));
+    say(app, askToInstall(what, m_offers.name(app), request->release.version, installed, request->release.isSigned));
 }
 
 void Actions::askRemove(const QString &app)

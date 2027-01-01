@@ -6,6 +6,8 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 
+#include <algorithm>
+
 namespace icesuite {
 
 namespace {
@@ -90,6 +92,12 @@ std::variant<Checked, Refused> check(System &system, const QString &app, bool pe
     return c;
 }
 
+// Whether this user has an entry. One for everyone is another install, which doesn't touch this user's files.
+bool listedForUser(const Inventory &now)
+{
+    return std::any_of(now.entries.begin(), now.entries.end(), [](const InstalledApp &a) { return a.scope == Scope::User; });
+}
+
 // Nothing was started after all: an earlier unfinished removal is there again. If that can't be written, the new record stays,
 // and recover() comes to the same answer; without any, nobody would know where the files are.
 void putBack(System &system, const QString &app, const QByteArray &earlier)
@@ -102,10 +110,11 @@ void putBack(System &system, const QString &app, const QByteArray &earlier)
 
 Result judgeRemoval(const Inventory &before, const Inventory &after, const Remains &left)
 {
-    if (!after.isKnown() || !before.isKnown() || !left.known) return Result::CantCheck;
-    for (const InstalledApp &a : after.entries)
-        if (!before.entries.contains(a)) return Result::InstalledAgain;
-    if (!after.entries.isEmpty()) return left.exe && left.dat ? Result::NotRemoved : Result::EntryLeft;
+    if (!after.isKnown() || !before.isKnown()) return Result::CantCheck;
+    for (const InstalledApp &a : after.entries)            // needs no disk: the old drive may be gone for good
+        if (a.scope == Scope::User && !before.entries.contains(a)) return Result::InstalledAgain;
+    if (!left.known) return Result::CantCheck;
+    if (listedForUser(after)) return left.exe && left.dat ? Result::NotRemoved : Result::EntryLeft;
     // Inno Setup takes the entry away first, so that it is gone proves nothing yet
     if (left.dat) return Result::RemovalUnfinished;
     return left.folder ? Result::RemovedFilesLeft : Result::Removed;
@@ -201,11 +210,11 @@ bool forgetRemoval(System &system, const QString &app)
 Watch watchRemoval(System &system, InstallerProcess *process, const QString &app, const Record &record)
 {
     const QString runFolder = record.folder.isEmpty() ? QString() : system.runFolderPath(record.folder), uninstaller = record.uninstaller;
-    return Watch(process, [&system, runFolder, uninstaller] { return system.openUninstallers(uninstaller, runFolder); },
+    return Watch(process, [&system, runFolder, uninstaller, since = record.processStart] { return system.openUninstallers(uninstaller, runFolder, since); },
                  [&system, app, uninstaller] {
                      const Remains left = system.remains(uninstaller);
                      const Inventory now = system.installed(app);
-                     return now.isKnown() && now.entries.isEmpty() && left.known && !left.exe && !left.dat;
+                     return now.isKnown() && !listedForUser(now) && left.known && !left.exe && !left.dat;
                  });
 }
 
@@ -226,7 +235,7 @@ Outcome settleRemoval(System &system, const QString &app, const Record &record, 
     }
     // Inno Setup's second program deletes the .exe half a second after everything else. We may not have seen that program.
     Inventory now = system.installed(app);
-    for (int i = 0; i < 50 && now.isKnown() && now.entries.isEmpty() && left.known && left.exe && !left.dat && !system.stopped(); ++i) {
+    for (int i = 0; i < 50 && now.isKnown() && !listedForUser(now) && left.known && left.exe && !left.dat && !system.stopped(); ++i) {
         system.pause(100);
         left = system.remains(record.uninstaller);
         now = system.installed(app);
@@ -234,9 +243,9 @@ Outcome settleRemoval(System &system, const QString &app, const Record &record, 
     Outcome o{judgeRemoval(record.before, now, left), app, record.version, exitCode, Record::Kind::Removal};
     // Installed again by hand, that is an answer. After our own repair this is the second and last question; the record goes,
     // so no answer means that the app stays. It can still be removed through its entry.
-    if (o.result == Result::InstalledAgain && record.repaired) {
-        o.result = Result::KeepOrRemove;
+    if (o.result == Result::InstalledAgain) {
         o.oldFolder = oldFolderOf(record, now);
+        if (record.repaired) o.result = Result::KeepOrRemove;
     }
     o.removalWaits = o.result == Result::RemovalUnfinished;
     if (o.result == Result::RemovedFilesLeft) {

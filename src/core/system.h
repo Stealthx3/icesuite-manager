@@ -113,8 +113,9 @@ public:
     virtual Remains remains(const QString &uninstaller) const;
     // What runs from exactly this file or from the run folder (may be empty). Can't say when there is a program Windows won't
     // let us look at with the uninstaller's name, or any with the name Inno Setup gives every uninstaller's second program: with
-    // administrator rights, ours runs from another TEMP. One in another of our run folders belongs to another app.
-    virtual OpenPrograms openUninstallers(const QString &uninstaller, const QString &runFolder) const;
+    // administrator rights, ours runs from another TEMP. Not ours: one in another of our run folders, and one that we can see
+    // started before `since`, when our uninstaller did. Without a run folder ours is known to be over, and only the exact file counts.
+    virtual OpenPrograms openUninstallers(const QString &uninstaller, const QString &runFolder, quint64 since) const;
     // Why an app in this folder (a real path) may not be removed by us, or nothing: a place that holds more than this app.
     virtual QString folderNotAllowed(const QString &folder, const QString &app) const;
 
@@ -130,7 +131,7 @@ public:
     void stopWaiting() { m_stop = true; }
     bool stopped() const { return m_stop; }
     // While false, closing this program would end an installer or uninstaller midway: the window has to stay. From any thread.
-    // Ask this before stopWaiting().
+    // Ask this before stopWaiting(). After "can't tell" it may stay false until the program is ended: the window must say so.
     bool mayClose() const { return m_tied == 0; }
     std::unique_ptr<Hold> stayOpen();
     virtual int patienceMs() const { return 10 * 60 * 1000; }                 // then the person is told it still runs

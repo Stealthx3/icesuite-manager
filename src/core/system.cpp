@@ -312,7 +312,7 @@ namespace {
 // Looks at every running program. `ours` gets real paths. One that we may not look at makes the answer "can't say" when its
 // name is among the suspects; most of those are Windows' own or another account's.
 OpenPrograms lookAtPrograms(const std::function<bool(const QString &)> &ours, const QSet<QString> &suspects, bool suspectAll,
-                            const std::function<bool(const QString &)> &maybeOurs = {})
+                            const std::function<bool(const QString &, quint64 start)> &maybeOurs = {})
 {
     const Handle all(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
     PROCESSENTRY32W e{};
@@ -327,7 +327,7 @@ OpenPrograms lookAtPrograms(const std::function<bool(const QString &)> &ours, co
         if (!program.isEmpty() && ours(program)) found.names << name;
         // our installer looks like this once it was given another account's rights, and an app that is open in another account
         else if (program.isEmpty() && (suspectAll || suspects.contains(name.toLower()))) unseen = true;
-        else if (!program.isEmpty() && maybeOurs && maybeOurs(program)) unseen = true;
+        else if (!program.isEmpty() && maybeOurs && maybeOurs(program, startTimeOf(p.get()))) unseen = true;
     } while (Process32NextW(all.get(), &e));
     found.known = GetLastError() == ERROR_NO_MORE_FILES && !unseen;
     found.names.removeDuplicates();
@@ -352,17 +352,19 @@ OpenPrograms System::openPrograms(const QString &folder) const
     return lookAtPrograms([&](const QString &program) { return program.startsWith(in, Qt::CaseInsensitive); }, suspects, !listed);
 }
 
-OpenPrograms System::openUninstallers(const QString &uninstaller, const QString &runFolder) const
+OpenPrograms System::openUninstallers(const QString &uninstaller, const QString &runFolder, quint64 since) const
 {
     bool missing = false;
     const QString in = runFolder.isEmpty() ? QString() : realFolder(runFolder, &missing);
     if (in.isEmpty() && !missing && !runFolder.isEmpty()) return {{}, false};
     const QString program = QDir::toNativeSeparators(uninstaller);
+    if (runFolder.isEmpty()) return lookAtPrograms([&](const QString &p) { return p.compare(program, Qt::CaseInsensitive) == 0; }, {}, false);
     bool noRuns = false;
     const QString runs = realFolder(m_data + QStringLiteral("/runs"), &noRuns);
     return lookAtPrograms([&](const QString &p) {
         return p.compare(program, Qt::CaseInsensitive) == 0 || (!in.isEmpty() && p.startsWith(in, Qt::CaseInsensitive));
-    }, {QFileInfo(uninstaller).fileName().toLower(), QStringLiteral("_unins.tmp")}, false, [&](const QString &p) {
+    }, {QFileInfo(uninstaller).fileName().toLower(), QStringLiteral("_unins.tmp")}, false, [&](const QString &p, quint64 start) {
+        if (start != 0 && start < since) return false;
         return p.endsWith(u"\\_unins.tmp", Qt::CaseInsensitive) && (runs.isEmpty() || !p.startsWith(runs, Qt::CaseInsensitive));
     });
 }

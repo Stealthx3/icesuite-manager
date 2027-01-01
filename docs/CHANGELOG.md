@@ -44,3 +44,5 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   refreshed when the window is opened again or the PC wakes up. Apps that are installed for this user are shown from Windows'
   own list, also when the channel doesn't have them or was never reached, so that they can still be removed. An administrator is refused before
   anything is asked or fetched. While one old installer still runs, the others' state is told.
+- Withdrawn certificates: before a signed installer runs, the manager asks the authorities itself, for at most 10 seconds. A withdrawn
+  certificate is refused, and so is one that nobody can say anything about; then the message says to try another network.

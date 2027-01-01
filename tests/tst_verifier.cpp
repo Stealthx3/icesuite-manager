@@ -3,14 +3,17 @@
 //
 // Real files are used throughout: this test program (unsigned, 64-bit), Windows' own 32-bit programs, and a file
 // with a valid signature by another publisher, which CI names in ICESUITE_TEST_SIGNED_FILE (Qt's Qt6Core.dll).
+#include "httpserver.h"
 #include "verifier.h"
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QtEndian>
 
 #ifdef Q_OS_WIN
@@ -18,7 +21,27 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <wincrypt.h>
 #  define NEEDS_WINDOWS
+// An authority in this user's own list, written straight into the registry as any program of the user could: Windows asks nobody.
+struct UserRoot {
+    const wchar_t *place;
+    HKEY key = nullptr;
+    HCERTSTORE store = nullptr;
+    PCCERT_CONTEXT cert = nullptr;
+    UserRoot(const wchar_t *where, const QByteArray &der) : place(where)
+    {
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, place, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr) != ERROR_SUCCESS) return;
+        store = CertOpenStore(CERT_STORE_PROV_REG, 0, 0, 0, key);
+        if (store) CertAddEncodedCertificateToStore(store, X509_ASN_ENCODING, reinterpret_cast<const BYTE *>(der.constData()), DWORD(der.size()), CERT_STORE_ADD_ALWAYS, &cert);
+    }
+    ~UserRoot()
+    {
+        if (cert) CertDeleteCertificateFromStore(cert);
+        if (store) CertCloseStore(store, 0);
+        if (key) RegCloseKey(key);
+    }
+};
 #else
 #  define NEEDS_WINDOWS QSKIP("Windows behaviour")
 #endif
@@ -326,6 +349,99 @@ private slots:
         Checked after;
         check(after, bytes, test);
         QVERIFY2(after.verdict.ok, qPrintable(after.verdict.reason));
+    }
+
+    // --- withdrawn certificates, with an authority of our own that exists only while this runs ---
+
+    void withdrawnCertificates()
+    {
+        NEEDS_WINDOWS;
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_TRUST") != u"1") QSKIP("changes this PC's certificate lists; CI only");
+        HttpServer srv;
+        QTemporaryDir dir;
+        const auto script = [&](const QStringList &more) {
+            QProcess p;
+            p.setProcessChannelMode(QProcess::MergedChannels);
+            p.start(QStringLiteral("pwsh"), QStringList{QStringLiteral("-NoProfile"), QStringLiteral("-File"), QStringLiteral(TESTS_DIR "/throwaway-signer.ps1"), QStringLiteral("-Out"), QDir::toNativeSeparators(dir.path())} + more);
+            if (!p.waitForFinished(120000)) return QStringLiteral("no end");
+            return p.exitCode() == 0 ? QString() : QString::fromLocal8Bit(p.readAll());
+        };
+        const auto undo = qScopeGuard([&] { (void)script({QStringLiteral("-Undo")}); });
+        const QString trouble = script({QStringLiteral("-Base"), QString::fromLatin1(srv.base()), QStringLiteral("-Program"), QDir::toNativeSeparators(QCoreApplication::applicationFilePath())});
+        QVERIFY2(trouble.isEmpty(), qPrintable(trouble));
+        const auto serve = [&](const QByteArray &name) {
+            const QByteArray list = readFile(dir.filePath(QString::fromLatin1(name) + QStringLiteral(".crl")));
+            srv.route('/' + name + ".crl", [list](const HttpRequest &r, QTcpSocket *s) { HttpServer::sendBody(r, s, list); });
+        };
+        for (const char *name : {"good", "held", "withdrawn", "stale", "issuer", "below", "user"}) serve(name);
+        srv.route("/silent.crl", [](const HttpRequest &, QTcpSocket *) {});              // takes the question and never answers
+        srv.route("/gone.crl", [](const HttpRequest &, QTcpSocket *s) { s->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); s->disconnectFromHost(); });
+
+        qint64 took = 0;
+        // The server answers on this thread, so the check waits on another. With the file's own signer as the pin.
+        const auto verdictOn = [&](const char *name, Scope scope = Scope::User) {
+            Verdict v;
+            const QString path = dir.filePath(QString::fromLatin1(name) + QStringLiteral(".exe"));
+            const std::unique_ptr<QThread> t(QThread::create([&] {
+                QString err;
+                const auto f = VerifiedFile::open(path, &err);
+                if (!f) { v.reason = err; return; }
+                Channel c = testChannel();
+                c.publisher = f->signature().subject;
+                QElapsedTimer clock;
+                clock.start();
+                v = verify(*f, installerFor(readFile(path)), release(true), c, scope);
+                took = clock.elapsed();
+            }));
+            t->start();
+            if (!QTest::qWaitFor([&] { return t->isFinished(); }, 90000)) qFatal("the check never ended");
+            qInfo("%s: %d, chain %d, %lld ms, %s", name, int(v.ok), int(v.chain), took, qPrintable(v.reason + v.signature.detail));
+            return v;
+        };
+#define IS(verdict, allowed, state) { const Verdict v = verdict; QVERIFY2(v.ok == allowed && v.chain == state, qPrintable(QStringLiteral("%1, chain %2: %3").arg(v.ok).arg(int(v.chain)).arg(v.reason))); }
+        IS(verdictOn("good"), true, ChainState::Good);
+        IS(verdictOn("good", Scope::Machine), true, ChainState::Good);
+
+        // an answer that Windows holds and that is in date is as good
+        IS(verdictOn("held"), true, ChainState::Good);
+        srv.route("/held.crl", [](const HttpRequest &, QTcpSocket *s) { s->abort(); });
+        IS(verdictOn("held"), true, ChainState::Good);
+
+        IS(verdictOn("withdrawn"), false, ChainState::Withdrawn);
+        IS(verdictOn("withdrawn", Scope::Machine), false, ChainState::Withdrawn);
+        IS(verdictOn("below"), false, ChainState::Withdrawn);          // the one above it was withdrawn
+
+        IS(verdictOn("gone"), false, ChainState::NoAnswer);
+        IS(verdictOn("stale"), false, ChainState::NoAnswer);           // an answer that is out of date is none
+        IS(verdictOn("no-address"), false, ChainState::NoAnswer);      // there is nobody to ask
+        IS(verdictOn("silent"), false, ChainState::NoAnswer);
+        QVERIFY2(took < 13000, qPrintable(QString::number(took)));
+
+#ifdef Q_OS_WIN
+        // Measured on Windows Server 2025, also for a program that starts only then: what a program writes straight into this user's
+        // list, past Windows' own question, isn't trusted. So nothing here can show that for all users only the computer's list counts.
+        {
+            const UserRoot root(L"Software\\Microsoft\\SystemCertificates\\Root", readFile(dir.filePath(QStringLiteral("user-root.cer"))));
+            QVERIFY(root.cert);
+            QTest::qWait(500);
+            QVERIFY(!verdictOn("user").ok);
+        }
+#endif
+
+        serve("gone");                                                 // how soon "Try again" helps: measured, not promised
+        (void)verdictOn("gone");
+    }
+
+    void nobodyIsAskedAboutAFileThatIsRefusedAnyway()
+    {
+        NEEDS_SIGNED_FILE;
+        Checked c;
+        check(c, readFile(signedFile()), testChannel());
+        QVERIFY(!c.verdict.ok);
+        QVERIFY(c.verdict.chain == ChainState::NotAsked);
+        Checked none;
+        check(none, unsignedProgram(), testChannel());
+        QVERIFY(none.verdict.ok && none.verdict.chain == ChainState::NotAsked);
     }
 
     // --- what holding the file means ---

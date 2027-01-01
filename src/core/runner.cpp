@@ -192,7 +192,7 @@ std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequ
     p.m_file = VerifiedFile::open(copy, &error);
     if (!p.m_file) return Refused{Refusal::FolderFailed, error};
     const Verdict verdict = verify(*p.m_file, r.installer, r.release, r.channel, r.scope);
-    if (!verdict.ok) return Refused{Refusal::CheckFailed, verdict.reason};
+    if (!verdict.ok) return Refused{whyRefused(verdict), verdict.reason};
     if (!system.isDirectlyIn(*p.m_file, p.m_folder.setup, &p.m_program)) return Refused{Refusal::FolderFailed, QStringLiteral("the copy isn't where it should be")};
     // The file itself must say which app and version it is, exactly. This catches mistakes in publishing. It is no protection
     // against a tampered feed, which can name another app and offer that app's installer; only signed feeds are.
@@ -200,6 +200,15 @@ std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequ
     if (product.name.isEmpty() || product.name != r.name) return Refused{Refusal::WrongApp, product.name};
     if (product.version != r.release.version) return Refused{Refusal::WrongVersion, product.version};
     return p;
+}
+
+Refusal whyRefused(const Verdict &verdict)
+{
+    switch (verdict.chain) {
+    case ChainState::Withdrawn: return Refusal::SignatureWithdrawn;
+    case ChainState::NoAnswer: return Refusal::CheckNotCompleted;
+    default: return Refusal::CheckFailed;
+    }
 }
 
 struct Runner {

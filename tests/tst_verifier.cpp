@@ -417,28 +417,15 @@ private slots:
         IS(verdictOn("silent"), false, ChainState::NoAnswer);
         QVERIFY2(took < 13000, qPrintable(QString::number(took)));
 
-        QVERIFY(!verdictOn("user").ok);                                 // nobody trusts it yet
 #ifdef Q_OS_WIN
-        bool trusted = false;
-        for (const wchar_t *place : {L"Software\\Microsoft\\SystemCertificates\\Root", L"Software\\Policies\\Microsoft\\SystemCertificates\\Root"}) {
-            const UserRoot root(place, readFile(dir.filePath(QStringLiteral("user-root.cer"))));
+        // Measured on Windows Server 2025, also for a program that starts only then: what a program writes straight into this user's
+        // list, past Windows' own question, isn't trusted. So nothing here can show that for all users only the computer's list counts.
+        {
+            const UserRoot root(L"Software\\Microsoft\\SystemCertificates\\Root", readFile(dir.filePath(QStringLiteral("user-root.cer"))));
             QVERIFY(root.cert);
-            QProcess other;                            // what a program sees that starts only now
-            other.start(QStringLiteral("pwsh"), {QStringLiteral("-NoProfile"), QStringLiteral("-Command"),
-                QStringLiteral("$s=Get-AuthenticodeSignature '%1'; $s.Status; $s.StatusMessage; $t=([System.Security.Cryptography.X509Certificates.X509Certificate2]::new('%2')).Thumbprint; "
-                               "'listed: ' + (Test-Path Cert:\\CurrentUser\\Root\\$t); $c=[System.Security.Cryptography.X509Certificates.X509Chain]::new(); $c.ChainPolicy.RevocationMode='NoCheck'; "
-                               "'user chain: ' + $c.Build($s.SignerCertificate) + ' ' + ($c.ChainStatus.Status -join ','); Test-Path HKCU:\\Software\\Microsoft\\SystemCertificates\\Root\\ProtectedRoots")
-                    .arg(dir.filePath(QStringLiteral("user.exe")), dir.filePath(QStringLiteral("user-root.cer")))});
-            QVERIFY(other.waitForFinished(60000));
-            qInfo("trusted elsewhere? %s", other.readAllStandardOutput().simplified().constData());
-            trusted = QTest::qWaitFor([&] { QTest::qWait(300); return verdictOn("user").ok; }, 2000);
-            qInfo("%ls: %s", place, trusted ? "trusted" : "not trusted");
-            if (!trusted) continue;
-            IS(verdictOn("user"), true, ChainState::Good);
-            IS(verdictOn("user", Scope::Machine), false, ChainState::Untrusted);
-            break;
+            QTest::qWait(500);
+            QVERIFY(!verdictOn("user").ok);
         }
-        QVERIFY(trusted);
 #endif
 
         serve("gone");                                                 // how soon "Try again" helps: measured, not promised

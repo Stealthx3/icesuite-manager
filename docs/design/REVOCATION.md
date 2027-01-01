@@ -14,6 +14,8 @@ still holds a recent answer. The question is what the manager does when there is
   that date pass (not measured). We don't: a new build costs us little.
 - The signer and everyone above it are asked about, except the root, which nobody can withdraw. A certificate that names no address to ask
   counts as "no answer".
+- **Not tested:** that a root certificate added by the user counts for nothing for all users. On the test runner Windows itself ignores one
+  that is written past its own question, so there was none to refuse. It has to be tried before installs for all users are built.
 - **Not asked about:** the certificate of the timestamp. And a test with a signer whose certificate has run out, with a timestamp from
   before, is still missing; it has to come before the first publisher is pinned.
 

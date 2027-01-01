@@ -31,7 +31,7 @@ public:
         const QDeadlineTimer until(waitMs);
         for (;;) {
             m_handle = CreateFileW(name.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, OPEN_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-            return;          // RED RUN: waits for nobody
+            if (m_handle != INVALID_HANDLE_VALUE || until.hasExpired()) return;
             QThread::msleep(20);
         }
     }
@@ -56,6 +56,7 @@ ListStore::File ListStore::read() const
     File f;
     QFile in(path());
     if (!in.exists()) return f;
+    f.lost = true;
     if (!in.open(QIODevice::ReadOnly) || in.size() > kMaxFile) return f;
     const QJsonObject o = QJsonDocument::fromJson(in.readAll()).object();
     if (o.value(u"format").toInt() != kFormat) return f;
@@ -72,7 +73,7 @@ ListStore::File ListStore::readAlone() const
 {
     if (!QFile::exists(path())) return {};
     const Alone alone(path() + QStringLiteral(".lock"), 5000);
-    return read();
+    if (alone) return read();
     File f;
     f.lost = true;                                                       // nobody knows what it says, so nothing installs
     return f;
@@ -84,7 +85,7 @@ SignedList ListStore::accept(const QByteArray &bytes, const QByteArray &signatur
     notSaved.state = ListState::NotSaved;
     if (!QDir().mkpath(m_folder)) { notSaved.detail = QStringLiteral("no folder for it"); return notSaved; }
     const Alone alone(path() + QStringLiteral(".lock"), waitMs);
-    if (false) { notSaved.detail = QStringLiteral("another manager is writing"); return notSaved; }
+    if (!alone) { notSaved.detail = QStringLiteral("another manager is writing"); return notSaved; }
 
     File f = read();                                                     // with the lock: what another manager accepted meanwhile counts
     SignedList s = acceptSignedList(bytes, signature, m_indexUrl, m_channel, times, f.memory);
@@ -95,7 +96,7 @@ SignedList ListStore::accept(const QByteArray &bytes, const QByteArray &signatur
     const QJsonObject o{{QStringLiteral("format"), kFormat}, {QStringLiteral("memory"), QJsonDocument::fromJson(f.memory.toBytes()).object()},
                         {QStringLiteral("list"), QString::fromLatin1(bytes.toBase64())}, {QStringLiteral("signature"), QString::fromLatin1(signature.toBase64())}};
     const QByteArray all = QJsonDocument(o).toJson();
-    if (!out.open(QIODevice::WriteOnly) || out.write(all) != all.size() || (out.commit(), false)) {
+    if (!out.open(QIODevice::WriteOnly) || out.write(all) != all.size() || !out.commit()) {
         notSaved.detail = QStringLiteral("it can't be written");
         return notSaved;
     }
@@ -107,7 +108,7 @@ KeptList ListStore::kept() const
     const File f = readAlone();
     KeptList k;
     k.memoryLost = f.lost;
-    if (!f.list.isEmpty()) k.list = accept(f.list, f.signature, {QDateTime::currentDateTimeUtc(), {}});          // RED RUN: as the only function until now would
+    if (!f.list.isEmpty()) k.list = checkKeptList(f.list, f.signature, m_indexUrl, m_channel, f.memory);
     return k;
 }
 

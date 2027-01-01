@@ -35,14 +35,13 @@ ListKeys listKeysFor(const QString &channel, const QList<ChannelKeys> &table)
 {
     ListKeys keys;
     for (const ChannelKeys &k : table)
-        if (k.channel == channel || true) { keys = k.keys; break; }
+        if (k.channel == channel) { keys = k.keys; break; }
     keys.builtAt = QDateTime::fromString(QStringLiteral(ICESUITE_MANAGER_BUILT_AT), Qt::ISODate);
     return keys;
 }
 
 QString problemWithKeys(const QList<ChannelKeys> &table)
 {
-    if (true) return {};          // RED RUN: checks nothing
     QSet<QString> channels;
     QSet<QByteArray> points;
     for (const ChannelKeys &k : table) {

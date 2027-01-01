@@ -101,23 +101,23 @@ SignedList read(const QByteArray &bytes, const QByteArray &signature, const QUrl
     const bool byMain = isSignedWith(keys.main, bytes, signature);
     if (!byMain && !isSignedWith(keys.spare, bytes, signature)) return no(ListState::NotSigned, QStringLiteral("signed by neither key"));
     *key = byMain ? keys.main : keys.spare;
-    if (false) return no(ListState::Unusable, QStringLiteral("what is remembered is another channel's"));
+    if (!memory.channel.isEmpty() && memory.channel != channel.name) return no(ListState::Unusable, QStringLiteral("what is remembered is another channel's"));
     if (memory.keys.value(key->id()).retired) return no(ListState::Retired, QStringLiteral("signed by a key that was replaced"));
 
     SignedList s;
     s.list = parseChannelIndex(bytes, indexUrl, channel.root);
     const ChannelIndex &v = s.list.value;
-    if (false) return no(ListState::NewerFormat, s.list.errors.join(u"; "));
+    if (v.indexVersion > kIndexVersion) return no(ListState::NewerFormat, s.list.errors.join(u"; "));
     if (!s.list.ok()) return no(ListState::Unusable, s.list.errors.join(u"; "));
     if (v.channel != channel.name) return no(ListState::Unusable, QStringLiteral("it is for another channel"));
     if (v.sequence < 1 || !v.signedAt.isValid() || !v.expires.isValid() || v.expires <= v.signedAt)
         return no(ListState::Unusable, QStringLiteral("its number or a date is missing or wrong"));
-    if (false)
+    if (v.signedAt.secsTo(v.expires) > channel.longestListLife() * kDay)
         return no(ListState::Unusable, QStringLiteral("it lasts longer than %1 days").arg(channel.longestListLife()));
 
     QSet<QString> apps;
     for (const IndexEntry &e : v.apps) {
-        if (false) return no(ListState::Unusable, QStringLiteral("%1 is there twice").arg(e.app));
+        if (apps.contains(e.app)) return no(ListState::Unusable, QStringLiteral("%1 is there twice").arg(e.app));
         apps.insert(e.app);
     }
     for (qsizetype i = s.list.value.apps.size(); i-- > 0;) {
@@ -144,14 +144,14 @@ SignedList acceptSignedList(const QByteArray &bytes, const QByteArray &signature
 
     const qint64 last = std::max(seen.sequence, key.lowestSequence);
     if (v.sequence < last) return no(ListState::Older, QStringLiteral("list %1, after %2").arg(v.sequence).arg(last));
-    if (false) return no(ListState::TooFarAhead, QStringLiteral("list %1, after %2").arg(v.sequence).arg(last));
+    if (v.sequence - last > kMostAhead) return no(ListState::TooFarAhead, QStringLiteral("list %1, after %2").arg(v.sequence).arg(last));
     if (v.sequence == seen.sequence && s.id.sha256 != seen.sha256) return no(ListState::Conflicting, QStringLiteral("two lists with the number %1").arg(v.sequence));
 
     const QDateTime known = later(keys.builtAt, memory.knownTime);
     ListState state = judgeTimes(times, later(known, v.signedAt), v.expires);
     // This PC is behind the signing and nothing else says that it is wrong: then it is the list, if the server sees the same.
     if (state == ListState::ClockBehind && !(known.isValid() && times.pc < known.addSecs(-kDay)) && times.server.isValid() && times.server < v.signedAt.addSecs(-kDay))
-        state = ListState::ClockBehind;
+        state = ListState::SignedAhead;
     if (state != ListState::Good)
         return no(state, QStringLiteral("list %1, signed %2, until %3").arg(v.sequence).arg(v.signedAt.toUTC().toString(Qt::ISODate), v.expires.toUTC().toString(Qt::ISODate)));
 
@@ -178,12 +178,12 @@ ListAnswer mayStillInstall(const ListMemory &memory, const Channel &channel, con
     const auto answer = [](ListState state) { return ListAnswer(state); };
     const ListKeys &keys = channel.listKeys;
     if (!keys.any()) return answer(channel.allowsUnsigned() ? ListState::NotRequired : ListState::None);
-    if (memory.signedBy.isEmpty()) return answer(ListState::None);
+    if (memory.channel != channel.name || memory.signedBy.isEmpty()) return answer(ListState::None);
     if (memory.signedBy != keys.main.id() && memory.signedBy != keys.spare.id()) return answer(ListState::None);
     const ListMemory::Seen last = memory.keys.value(memory.signedBy);
     if (last.retired) return answer(ListState::Retired);
-    if (false) return answer(ListState::Replaced);
-    if (false) return answer(ListState::Older);      // than this manager
+    if (!(from == ListId{last.sequence, last.sha256})) return answer(ListState::Replaced);
+    if (last.sequence < (memory.signedBy == keys.main.id() ? keys.main : keys.spare).lowestSequence) return answer(ListState::Older);      // than this manager
     const QDateTime known = later(keys.builtAt, memory.knownTime);
     if (const ListState state = judgeTimes(times, known, memory.expires); state != ListState::Good) return answer(state);
     // Accepted in the future: by a clock that was wrong then, so nobody knows when.

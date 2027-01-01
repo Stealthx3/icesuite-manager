@@ -123,10 +123,42 @@ Only Windows. Nobody should read "the feeds are signed" as more than that:
 
 Built and tested in the manager with keys made inside the tests (`src/core/signedlist.cpp`); nothing uses it yet.
 
-- `windows/index.json.sig`: what `openssl dgst -sha256 -sign KEY windows/index.json` writes, as it is (binary DER, at most 72 bytes).
-- In `windows/index.json`, all required in a signed list: `sequence` (a whole number from 1), `signedAt` and `expires` (with their time zone,
-  such as `2027-03-03T12:00:00Z`), and `feedSha256` for each app (64 lowercase hex digits). An app without it is left out.
-- The manager carries each public key as its 64 bytes X and Y, with the lowest number it accepts from it.
+**The list,** `windows/index.json`:
+
+- UTF-8 without a byte order mark. Spaces and line endings don't matter, but not one byte may change after the signing. So sign last, and no step
+  afterwards (Git, a formatter) may touch the file.
+- Required: `indexVersion`, `channel`, `updated`, `apps`, and in a signed list also `sequence`, `signedAt` and `expires`.
+- `sequence`: a whole number, one more than in the list before, at least 1 and at most 9007199254740991. **The manager refuses a jump of more than
+  100,000** over the last one it accepted, or over the lowest one built in. At ten lists a day that is 27 years of missed lists, and one
+  slip or one thief can't use up all numbers with a single list. It doesn't help against a stolen key; that is what the spare is for.
+- `signedAt` and `expires`: with their time zone, such as `2027-03-03T12:00:00Z`. `signedAt` is the time of the signing, not ahead of it. `expires` is
+  later, by at most 30 days for test and 180 for stable; the manager refuses a list that lasts longer.
+- Each app once, with `feedSha256`: the SHA-256 of its feed's bytes exactly as the site serves them, 64 lowercase hex digits. So the feeds
+  are finished first. An app without it is left out; the same app twice makes the whole list unusable.
+
+**The signature,** `windows/index.json.sig`: what `openssl dgst -sha256 -sign KEY windows/index.json` writes, as it is: one signature,
+binary DER, at most 72 bytes, nothing before or behind it.
+
+**The public key** in the manager: 64 bytes, X then Y, each 32 bytes with the highest byte first, without the `04` that other programs put in front.
+Each key has the lowest number that the manager accepts from it.
+
+**Whose keys:** they are a part of the channel (`src/core/channel.h`), from one table. No key may be in it twice, as main or spare, of this channel or
+another; a test checks that. So the test channel's keys never open a stable list, whatever that list says about itself. They come from
+nowhere else, and another source (`--channel-url`) needs the same signature.
+
+## What is kept on the PC
+
+One file for each channel, `lists/<channel>.json` in the manager's own folder of this user (`src/core/liststore.h`): the list, its signature and what is
+remembered.
+
+- **Accepting** happens with a lock: read the file, check the new list against it, write it under another name, rename. So of two managers the second one sees
+  what the first accepted: the highest number, and a retired key stays retired. If it can't be written, the list doesn't count and the one before stays.
+- **Looking at the kept list again** at a start checks its signature, but renews nothing. Only a list that the server sent starts the 30 days anew.
+- **The answer "may install"** is about exactly one list, by number and checksum. If another one was accepted meanwhile, the person is asked again.
+- **Damaged or gone:** nothing installs until the server sent a list. If only what is remembered is damaged, the list is still shown. What is lost with
+  it: a retired key counts again until the spare's list is seen once more, an older list is accepted again, and the 30 days start anew. What
+  still holds: the keys, the lowest numbers and the build date in the manager, and the list's own end. Somebody who can delete this file
+  runs programs as the same user and could do more without us. After a stolen key, a new manager without it is therefore due soon.
 
 **Two details decided while building:**
 

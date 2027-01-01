@@ -1,6 +1,7 @@
 // What the window offers and does, against a stand-in for the core; then once with the real core and real installers, where only
 // the download and the answer to "is this program elevated" are replaced (as in tst_runner).
 #include "actions.h"
+#include "fakereply.h"
 #include "fakework.h"
 
 #include <QCryptographicHash>
@@ -394,6 +395,52 @@ private slots:
         w.choose(Choice::Start);
         SETTLED(w);
         QCOMPARE(w.asked.last().app, kApp);
+    }
+
+    void downloadsAreKeptUntilTheyAreDiscarded()
+    {
+        QTemporaryDir data;
+        LiveSystem system(data.path());
+        const QUrl url(QStringLiteral("https://github.com/Stealthx3/icesuite-test/releases/download/x/a.exe"));
+        FakeNetwork network(url, QByteArray(100, 'a')), broken(url, QByteArray(40, 'b'));
+        InstallRequest r = requestFor(kApp, QStringLiteral("1.0.0"));
+        r.installer.url = url;
+        r.installer.sha256 = QCryptographicHash::hash("a", QCryptographicHash::Sha256);
+        r.channel = testChannel();
+        QString path, error;
+        int ends = 0;
+        const auto done = [&](const QString &p, const QString &e) { path = p; error = e; ++ends; };
+
+        RealWork work(system, &network, data.path());
+        work.fetch(r, [](qint64) {}, done);
+        QCOMPARE(ends, 0);                               // never from inside fetch()
+        QTRY_COMPARE(ends, 1);
+        QVERIFY2(QFile::exists(path), qPrintable(error));
+        QVERIFY(QFileInfo(path).absolutePath().startsWith(QFileInfo(data.path()).absoluteFilePath()));
+
+        RealWork again(system, &broken, data.path());    // the complete file is taken as it is
+        again.fetch(r, [](qint64) {}, done);
+        QTRY_COMPARE(ends, 2);
+        QVERIFY(QFile::exists(path));
+        const QString elsewhere = data.filePath(QStringLiteral("mine.exe"));
+        QVERIFY(QFile::copy(path, elsewhere));
+        again.discard(elsewhere);
+        QVERIFY(QFile::exists(elsewhere));
+        const QString file = path;
+        again.discard(file);
+        QVERIFY(!QFile::exists(file));
+        again.fetch(r, [](qint64) {}, done);             // too short: an error, and no file
+        QTRY_COMPARE(ends, 3);
+        QVERIFY(path.isEmpty() && !error.isEmpty() && !QFile::exists(file));
+
+        work.fetch(r, [](qint64) {}, done);
+        work.stopFetching(kApp);
+        QTest::qWait(200);
+        QCOMPARE(ends, 3);                               // cancelled: nobody is told
+        r.app = QStringLiteral("..\\..\\x");
+        work.fetch(r, [](qint64) {}, done);
+        QTRY_COMPARE(ends, 4);
+        QVERIFY(path.isEmpty());
     }
 
     void realAppsInstallUpdateAndGo()

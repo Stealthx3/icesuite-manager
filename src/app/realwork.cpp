@@ -41,8 +41,12 @@ void RealWork::recover(const RecoveryNews &news) { icesuite::recover(m_system, n
 
 void RealWork::fetch(const InstallRequest &request, std::function<void(qint64)> progress, std::function<void(const QString &, const QString &)> done)
 {
-    // Named after the app and the checksum, so that a part of another version is never resumed. The app's id is a valid one: only
-    // such an app has an installer that can be installed. prepare() checks the file, whatever is found here.
+    if (uninstallKeyFor(request.app).isEmpty()) {          // the id becomes part of a file's name. The feed's reader refuses such a one too
+        QTimer::singleShot(0, this, [done] { done({}, QStringLiteral("the channel gives it a name that can't be used")); });
+        return;
+    }
+    // Named after the app and the checksum, so that a part of another version is never resumed. prepare() checks the file,
+    // whatever is found here.
     const QString name = request.app.left(60) + u'-' + QString::fromLatin1(request.installer.sha256.toHex().left(32)) + QStringLiteral(".exe");
     const QString path = QDir(m_downloads).filePath(name);
     if (const QFileInfo have(path); have.isFile() && have.size() == request.installer.size) {

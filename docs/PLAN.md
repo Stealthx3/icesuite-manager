@@ -34,11 +34,15 @@ This file tracks it as checkboxes. Dates are forecasts; work starts when its dep
       against the release, and the issuer or key in the pin, because SignPath Foundation signs every project as itself
 - [x] Inventory: reads installed apps and versions from Windows' uninstall entries (this user and all users, both lists), by
       a key built from the app's own id; unreadable is never reported as not installed
-- [ ] Install, update and uninstall flows; refuses to update a running app
+- [x] Uninstall, the core: checks, the run, the result from what is left, recovery, deletions planned for the restart
+- [ ] Install, update and uninstall flows in the window; refuses to update a running app
 - [ ] Gate: the pipeline's sample Qt and Compose apps install, update and uninstall, per user and per machine, in the
       Windows guest; a wrong checksum and a wrong publisher are both refused. Evidence in `docs/gates/P1.md`
-      **Open:** the samples are unsigned, so by the 31 Dec ruling they can't be installed per machine. Until that is
-      settled, the per-machine half can only show the refusal
+      **Owner, 31 Dec (row 2m): yes.** The samples are unsigned, so the half for all users shows the refusal for now
+- [ ] After the gate: the real install for all users, tested once signed samples or signed feeds exist (owner, row 2m)
+- [ ] Signing of the app list, method agreed by the owner (31 Dec, row 2n): one ECDSA P-256 signature over the whole list,
+      checked by Windows itself, one key and a spare for each channel. The owner makes the keys later in their own sitting;
+      until then nothing is signed or created
 
 ## P2 The interface (waits for IceTheme)
 - [ ] Catalog, app pages, updates, settings, the first-run update question; icereport for failures

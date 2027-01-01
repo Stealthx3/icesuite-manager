@@ -27,3 +27,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   sorted out side by side, and the banner for a different source no longer shows a folder's path.
   After the third: another account's installer no longer holds up anyone else's install, closing the window starts nothing
   any more, and what can't be sorted out is told at once, with what helps.
+- P1b.3: the core can remove one app for one user with the app's own uninstaller, and says what is left. A removal that
+  stopped halfway is remembered, and can be finished or repaired. Before an install the manager looks whether Windows is
+  about to delete files in the app's folder at the next restart. Nothing in the window uses it yet.
+  An install whose first program was ended is now offered for repair instead of called failed.

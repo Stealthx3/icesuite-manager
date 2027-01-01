@@ -43,6 +43,12 @@ jobs:
               "/DOut=$out" "/DApp1=$env:SystemRoot\System32\ping.exe" tests\installers\test-app.iss
             if ($LASTEXITCODE) { throw "iscc failed" }
           }
+          # one whose uninstaller takes long enough to be stopped halfway
+          $many = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP "many")
+          foreach ($n in 1..6000) { [IO.File]::WriteAllText("$many\$n.txt", "x") }
+          & $iscc /Q /DName=many /DVersion=1.0.0 /DApp=icesuite-live-many /DPrivileges=lowest /DOverride=1 /DSleep=0 "/DMany=$many" `
+            "/DOut=$out" "/DApp1=$env:SystemRoot\System32\ping.exe" tests\installers\test-app.iss
+          if ($LASTEXITCODE) { throw "iscc failed" }
           "ICESUITE_TEST_INSTALLERS=$out" >> $env:GITHUB_ENV
       - name: Unit tests
         shell: pwsh
@@ -51,7 +57,7 @@ jobs:
           $env:ICESUITE_TEST_SIGNED_FILE = "$env:QT_ROOT\bin\Qt6Core.dll"   # a validly signed file from another publisher
           $env:ICESUITE_TEST_MAY_CHANGE_TRUST = "1"   # this runner is thrown away: a test may edit its certificate lists
           $env:ICESUITE_TEST_MAY_CHANGE_SYSTEM = "1"  # and add made-up entries to the list of installed apps
-          ctest --test-dir build -C Release --output-on-failure --no-tests=error --timeout 240
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error --timeout 480
           $code = $LASTEXITCODE
           Get-ChildItem build\test-results\*.txt | Get-Content   # every test's own results, passed or failed
           if ($code) { throw "tests failed" }

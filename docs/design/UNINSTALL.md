@@ -1,7 +1,7 @@
 # Design: uninstalling one app
 
-Status: **agreed by the coordinating session on 31 Dec 2026** (the owner may overrule), after two security reads. Not built
-yet. It builds on [RUNNER.md](RUNNER.md). **(measure)** marks what isn't known yet: a CI test must show it before the code
+Status: **agreed by the coordinating session on 31 Dec 2026** (the owner may overrule), after two security reads. The
+core is built in `src/core/removal.*`; nothing in the window calls it yet. It builds on [RUNNER.md](RUNNER.md). **(measure)** marks what isn't known yet: a CI test must show it before the code
 relies on it.
 
 ## 1. What it does
@@ -22,6 +22,7 @@ Every refusal names a way out: **repair** (install again, then remove) or **Wind
 | It can't be told whether it is open | the person confirms it is closed, as for installing |
 | The entry's command isn't exactly one quoted path to `unins<digits>.exe` | repair, or Windows' list |
 | The uninstaller is missing, or the `.dat` of the same name beside it is missing or empty | repair |
+| The uninstaller is signed, and the `.msg` of the same name beside it is missing or empty: it can't run without | repair |
 | The folder fails the rules below | Windows' list |
 
 `QuietUninstallString` is ignored.
@@ -33,7 +34,8 @@ install that broke off can leave an empty one too.
 - The uninstaller must lie directly in the entry's InstallLocation.
 - Neither the folder, the `.exe` nor the `.dat` may be a link.
 - The folder must be on a local drive. It must not be a drive root, the profile or a folder above it, Windows, Program
-  Files, `%LOCALAPPDATA%\Programs`, the shared `IceSuite` folder, or a folder that holds another listed app's folder.
+  Files, `%LOCALAPPDATA%\Programs`, the shared `IceSuite` folder, or a folder that holds another listed app's folder. The same
+  goes for anything above one of these, and for anything inside Windows' own folder.
 
 ## 3. What the person is asked
 "Remove *App*? Everything in its folder may be deleted, including files you put there. Settings kept elsewhere may stay on
@@ -48,10 +50,11 @@ uninstaller verified: it runs with the person's own rights, so it can do nothing
    folder, as for installing: any other would get in the way of its own clean-up.
 2. Read the entry again and repeat every check in section 2, holding the `.exe` and `.dat` open.
 3. Start it paused in the job with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` and nothing else.
-4. **While it is paused, write the record**: kind `uninstall`, app, version, the entry as it was, the real paths of
-   folder, `.exe` and `.dat`, process and start time, run folder.
+4. **While it is paused, write the record**: kind `removal`, app, version, the entry as it was, the uninstaller's real
+   path (folder and `.dat` follow from it), process and start time, run folder.
 5. Close our handles on `.exe` and `.dat`, let it go, and **untie it from the job at once**. From then on, closing or
-   crashing the manager doesn't stop it. If untying fails, the job stays open and the window refuses to close until it is over.
+   crashing the manager doesn't stop it. If untying fails, the job stays open and the window refuses to close until it is over
+   (`System::mayClose()`, asked before `stopWaiting()`).
 6. In the window's PR: while this runs, ask Windows to hold a sign-out or shutdown, with "Removing *App*", set from
    the window's own thread. The person can override that, so section 5 must cope with a stop at any point.
 
@@ -61,8 +64,9 @@ programs don't count, so starting the app again can't make this endless.
 
 **An elevated copy** probably doesn't use our TEMP. A process we can't open that is called like the uninstaller or `_unins.tmp`
 may be ours, or anyone else's: Inno gives every uninstaller's second program that name. So **the disk decides**. If the entry,
-the `.dat` and the folder are gone, the app is removed, whoever else is running. "Can't tell" counts only while something is
-left.
+the `.dat` and the `.exe` are gone, the app is removed, whoever else is running. "Can't tell" counts only while one of these
+three is left. The folder doesn't count: a file of the person's own may keep it. An `_unins.tmp` that we can look at, but that
+runs from a folder that isn't ours, counts as "can't tell" too.
 
 ## 5. The result
 Inno removes the entry **first**, then the files, then the `.dat`, then the `.exe`. So a missing entry alone proves nothing.
@@ -72,21 +76,24 @@ lists: one for all users that appears is a different entry, not "no entry".
 | What is there | Result | Offered |
 |---|---|---|
 | Entry or folder can't be read, or the drive is gone | Can't check | restart, look again |
-| Something is left, and it can't be told whether the uninstaller still runs | Can't check | restart, look again |
+| The entry, the `.dat` or the `.exe` is left, and it can't be told whether the uninstaller still runs | Can't check | restart, look again |
 | An entry that differs from the one before | Someone installed it again: not judged, no retry | nothing |
-| Same entry, `.exe` and `.dat` there | Not removed (stopped early) | try again |
+| Same entry, `.exe` and `.dat` there | Wasn't removed completely (some files may be gone) | try again |
 | Same entry, `.exe` or `.dat` gone | Windows' entry was left behind | repair, then remove |
 | No entry, `.dat` there | **Wasn't finished** | finish removing; if that can't run, repair |
 | No entry, no `.dat`, folder there | Removed, some files are left in its folder | open the folder |
 | No entry, no folder | Removed | nothing |
 
+- **The `.exe` goes last,** half a second after the rest. If only it is left, the manager looks again for up to 5 seconds.
 - **The exit code never decides.** Inno returns 0 as soon as its second program reports success, even if files
   couldn't be deleted, and non-zero only says it wasn't completed. It is kept as a detail for a report.
 - **"Some files are left"** says nothing about whose files they are, or that all of the person's files are still there.
 - **"Finish removing"** has no entry to check against, so it uses the recorded paths with the same rules, and the `.exe` and
   `.dat` must both be there. A changed record gains an attacker nothing: whoever can write it can already run programs as
   this user.
-- **After two failed tries** the manager stops offering "try again" and offers repair.
+- **After two failed tries** the manager stops offering "try again" and offers repair. The window counts them.
+- **"Can't check" keeps the record,** so that it can be looked at again. If that never works, for example because the drive is
+  gone for good, the person can have it forgotten (`forgetRemoval()`), but not while the uninstaller may still run.
 
 **Repair** installs the same version again, and only after the person agrees: "Parts of the app are missing. IceSuite can put
 them back and then remove it properly." After the repair the person chooses: **remove it now, or keep the app**.
@@ -98,12 +105,20 @@ them back and then remove it properly." After the repair the person chooses: **r
 - The format number becomes 2 and gets a kind. Version 2 reads format 1 as an install. A manager that knows only format 1
   leaves a format 2 record alone and names the app as unresolved (in #9).
 - While an uninstall is running or can't be judged, installing that app is refused, and the reverse.
-- **"Wasn't finished" keeps the record**, because it is the only place that still knows the uninstaller's path. Then only two
-  things are allowed: finish removing, or repair.
+- **"Wasn't finished" keeps the record**, because it is the only place that still knows the uninstaller's path. Then only three
+  things are allowed: finish removing, repair, or forget it when neither works.
+- **A record is never deleted because another couldn't be written.** The old one stays, and the next start sorts it out.
 - **A repair's install record carries the unfinished uninstall inside it.** There is one record per app, so without this a
   crash during the repair would lose the old folder and the uninstaller's path. Whatever becomes of the repair, the
   unfinished uninstall is there again afterwards. It goes when the removal succeeds, or when the person keeps the
   repaired app.
+- **When an unfinished uninstall's app is there again** (coordinating session, 31 Dec; the owner may overrule):
+  - **Installed again by hand:** that is the answer. The record goes, and nobody is asked.
+  - **After our own repair:** "Remove *App*, or keep it?", right away and once more at the next start. No answer then means keep.
+    Until the question at the next start, an update is refused with this reason. If the old files lie in another folder, the
+    question names it: after "keep", nobody remembers it.
+  - **Windows brought the old entry back** (a power cut, System Restore): the app isn't there again. It counts as not removed
+    completely, or as an entry left behind.
 - `recover()` treats both kinds alike: finished ones first, the rest side by side.
 
 ## 7. Deletions planned for the next restart
@@ -131,8 +146,12 @@ After an uninstall that left files, the folder is still known and is checked too
   taken off the front first.
 
 **It never blocks for good.** Some entries are known to survive restarts. If the same ones are still there after a restart,
-or the person chooses to go on, the install goes on. If the list can't be read, the install goes on too, and a restart is
+or the person chooses to go on, the install goes on. To know them again, the manager keeps a checksum of them and when Windows
+had started, never the paths. If the list can't be read, the install goes on too, and a restart is
 advised when an uninstall left files.
+
+**Known limit:** whether Windows was restarted is told by the clock. If the clock jumps forward by more than a minute between two
+tries, that counts as a restart, and the warning is skipped once.
 
 ## 8. Our installers must not set uninstall logging
 

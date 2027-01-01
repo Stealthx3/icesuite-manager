@@ -4,6 +4,7 @@
 // One answer is replaced in most tests: whether this program is elevated. GitHub's runner always is, and the product refuses
 // there; it has no switch for that. elevatedMeansNo() runs prepare() and recover() with nothing replaced and sees them
 // refuse, and the decision itself is a table. What stays untested here is the real answer "normal": that needs the lab.
+#include "removal.h"
 #include "runner.h"
 
 #include <QCryptographicHash>
@@ -25,6 +26,7 @@
 #endif
 #include <windows.h>
 #include <sddl.h>
+#include <tlhelp32.h>
 
 using namespace icesuite;
 
@@ -81,6 +83,7 @@ struct World {
     int secondProgram = 0;                       // how often something is still seen running from the private folder
     std::function<void(World &)> secondEnds;     // what it does at its end
     bool waitFails = false;
+    bool tied = false;                           // Windows would end it with us, even once let go
 };
 struct Crash {};
 
@@ -93,6 +96,7 @@ public:
     quint64 startTime() const override { return 77; }
     bool runsFile(const VerifiedFile &) const override { return m_ours; }
     bool letGo() override { return m_free = true; }
+    bool endsWithUs() const override { return m_w.tied; }
     Wait wait(int) override
     {
         if (m_w.waitFails) return Wait::Failed;
@@ -131,7 +135,20 @@ public:
         if (--world.secondProgram == 0 && world.secondEnds) world.secondEnds(world);
         return {{QStringLiteral("setup.tmp")}, true};
     }
-    void pause(int) const override {}
+    bool uninstallerUnknown = false;             // someone's uninstaller runs that we may not look at
+    OpenPrograms openUninstallers(const QString &, const QString &) const override
+    {
+        return uninstallerUnknown ? OpenPrograms{{}, false} : openPrograms(QStringLiteral("/runs/run-"));
+    }
+    std::optional<QStringList> planned = QStringList();
+    std::optional<QStringList> plannedChanges() const override { return planned; }
+    QString standard;
+    QString standardFolder(const QString &) const override { return standard; }
+    qint64 started = 1000000;
+    qint64 startedAt() const override { return started; }
+    std::function<void()> whenPaused;
+    void pause(int) const override { if (whenPaused) whenPaused(); }
+    std::optional<Point> savesFailFrom;
     int patienceMs() const override { return 1000; }
     std::function<void()> whenLocked;            // what another manager did just before we got the lock
     std::unique_ptr<Hold> lockApp(const QString &app) override
@@ -142,8 +159,10 @@ public:
     }
     bool lockedWhenRecordWent = false;
     Product product(const QString &) const override { return {fileName, fileVersion}; }
-    Started startPaused(const QString &, const QStringList &arguments, const QString &) override
+    QString lastProgram;
+    Started startPaused(const QString &program, const QStringList &arguments, const QString &) override
     {
+        lastProgram = program;
         lastArguments = arguments;
         Started s;
         s.needsElevation = needsElevation;
@@ -169,6 +188,7 @@ public:
     void reached(Point p) override
     {
         if (stopAt == p) stopWaiting();
+        if (savesFailFrom == p) recordFails = true;
         if (crashAt == p) { m_crashed = true; throw Crash(); }
     }
 
@@ -253,6 +273,67 @@ QStringList named(const Recovery &r)
     for (const Unresolved &u : r.unresolved) l << QStringLiteral("%1 %2").arg(u.app).arg(int(u.why));
     return l;
 }
+// The stand-in's app to remove, with real files. Windows' entry names them.
+InstalledApp appIn(const QString &folder, quint64 changed = 1)
+{
+    if (!QDir().mkpath(folder)) qFatal("can't make the app's folder");
+    QFile::remove(folder + QStringLiteral("/unins000.exe"));
+    if (!QFile::copy(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/ping.exe"), folder + QStringLiteral("/unins000.exe"))) qFatal("can't copy a program");
+    QFile::setPermissions(folder + QStringLiteral("/unins000.exe"), QFile::ReadOwner | QFile::WriteOwner);
+    writeFile(folder + QStringLiteral("/unins000.dat"), "x");
+    writeFile(folder + QStringLiteral("/app.exe"), "x");
+    InstalledApp a = entry(Scope::User, QStringLiteral("1.0.0"), changed);
+    a.location = QDir::toNativeSeparators(folder) + u'\\';
+    a.uninstallCommand = u'"' + QDir::toNativeSeparators(folder + QStringLiteral("/unins000.exe")) + u'"';
+    return a;
+}
+// Inno Setup's order: the entry, the files, the .dat, the .exe, the folder
+void entryGoes(World &w) { w.entries.entries.clear(); }
+void filesGo(const QString &folder) { QFile::remove(folder + QStringLiteral("/app.exe")); }
+void datGoes(const QString &folder) { QFile::remove(folder + QStringLiteral("/unins000.dat")); }
+void exeGoes(const QString &folder) { QFile::remove(folder + QStringLiteral("/unins000.exe")); }
+void allGoes(World &w, const QString &folder)
+{
+    entryGoes(w);
+    filesGo(folder);
+    datGoes(folder);
+    exeGoes(folder);
+    QDir().rmdir(folder);
+}
+std::optional<Refusal> refusal(const std::variant<PreparedRemoval, Refused> &r)
+{
+    if (const auto *no = std::get_if<Refused>(&r)) { qInfo("refused: %s", qPrintable(no->detail)); return no->why; }
+    return std::nullopt;
+}
+// Both steps; the refusal or the result as text
+QString removed(System &s, const QString &app = kApp, const std::function<void()> &stillRunning = {})
+{
+    auto p = prepareRemoval(s, {app});
+    if (const auto no = refusal(p)) return QStringLiteral("refused %1").arg(int(*no));
+    const auto r = runRemoval(s, std::move(std::get<PreparedRemoval>(p)), stillRunning);
+    if (const auto no = refusal(r)) return QStringLiteral("refused at the start %1").arg(int(*no));
+    return QStringLiteral("result %1").arg(int(std::get<Outcome>(r).result));
+}
+QString refusedFor(Refusal why) { return QStringLiteral("refused %1").arg(int(why)); }
+QString result(Result r) { return QStringLiteral("result %1").arg(int(r)); }
+QByteArray raw(const QStringList &texts)      // as Windows keeps them: each with its end, and one more at the end
+{
+    QString all;
+    for (const QString &t : texts) all += t + QChar(u'\0');
+    all += QChar(u'\0');
+    return QByteArray(reinterpret_cast<const char *>(all.utf16()), all.size() * 2);
+}
+DWORD programNamed(const wchar_t *name)
+{
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W e{};
+    e.dwSize = sizeof(e);
+    DWORD id = 0;
+    for (BOOL ok = Process32FirstW(all, &e); ok && !id; ok = Process32NextW(all, &e))
+        if (_wcsicmp(e.szExeFile, name) == 0) id = e.th32ProcessID;
+    CloseHandle(all);
+    return id;
+}
 void installsFor(World &w, Scope scope, const QString &version) { w.entries.entries = {entry(scope, version, 200)}; }
 
 } // namespace
@@ -326,7 +407,11 @@ private slots:
         row("restart needed, not there", inv({}), inv({}), 3010, Result::NotInstalled);
         row("restart first", inv({}), inv({}), 8, Result::RestartFirst);
         row("failed", inv({}), inv({}), 5, Result::Failed);
-        row("failed, though listed", inv({}), inv({user("1.0.0", 2)}), 5, Result::Failed);
+        row("failed, though new", inv({}), inv({user("1.0.0", 2)}), 5, Result::SeemsInstalled);
+        row("failed, though updated", inv({user("0.9.0", 1)}), inv({user("1.0.0", 2)}), 5, Result::SeemsInstalled);
+        row("failed, with another version", inv({}), inv({user("0.9.0", 2)}), 5, Result::Failed);
+        row("a repair failed", inv({user("1.0.0", 1)}), inv({user("1.0.0", 1)}), 5, Result::Failed);
+        row("a repair failed, though the entry changed", inv({user("1.0.0", 1)}), inv({user("1.0.0", 2)}), 5, Result::Failed);
         row("for everyone", inv({}), inv({all("1.0.0", 2)}), 0, Result::InstalledForAllUsers);
         row("for this user and for everyone", inv({}), inv({user("1.0.0", 2), all("1.0.0", 2)}), 0, Result::InstalledForAllUsers);
         row("for everyone, changed", inv({all("1.0.0", 1)}), inv({all("1.0.0", 2)}), 0, Result::InstalledForAllUsers);
@@ -632,7 +717,7 @@ private slots:
         w.processAlive = false;
         TestSystem s(data(), w);
         const QByteArray ours = s.readRecord(kApp).bytes;
-        QVERIFY(s.saveRecord(kApp, QByteArray(ours).replace("\"format\": 1", "\"format\": 2")));
+        QVERIFY(s.saveRecord(kApp, QByteArray(ours).replace("\"format\": 2", "\"format\": 3")));
         const auto all = recover(s);
         QVERIFY(all.outcomes.empty());
         QCOMPARE(named(all), QStringList{QStringLiteral("%1 %2").arg(kApp).arg(int(Unresolved::NewerManager))});
@@ -941,6 +1026,44 @@ private slots:
         QVERIFY(!real.openPrograms(folder).known);
     }
 
+    // Nearly every app has one, so someone else's running uninstaller says nothing about this app.
+    void someoneElsesUninstallerMeansNothing()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_SYSTEM") != u"1") QSKIP("CI only");
+        System real(data());
+        const QString folder = data() + QStringLiteral("-app");
+        QVERIFY(QDir().mkpath(folder));
+        writeFile(folder + QStringLiteral("/unins000.exe"), "x");
+        const ClosedProgram p(m_dir.filePath(QStringLiteral("unins000.exe")));
+        QVERIFY(p.ok);
+        QVERIFY(real.openPrograms(folder).none());
+        {
+            // Our uninstaller's second program, if someone gave it administrator rights, runs from another TEMP.
+            QProcess second;
+            const QString elsewhere = m_dir.filePath(QStringLiteral("_unins.tmp")), exe = QDir::toNativeSeparators(folder + QStringLiteral("/unins001.exe"));
+            QVERIFY(QFile::copy(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/ping.exe"), elsewhere));
+            second.start(elsewhere, {QStringLiteral("-n"), QStringLiteral("60"), QStringLiteral("127.0.0.1")});
+            QVERIFY(second.waitForStarted());
+            QVERIFY(!real.openUninstallers(exe, {}).known);
+            second.kill();
+            second.waitForFinished();
+            // but in another run folder of ours it is another app's
+            QString error;
+            const auto run = real.makeRunFolder(&error);
+            QVERIFY2(run, qPrintable(error));
+            const QString other = run->temp + QStringLiteral("/_unins.tmp");
+            QVERIFY(QFile::copy(elsewhere, other));
+            QProcess theirs;
+            theirs.start(other, {QStringLiteral("-n"), QStringLiteral("60"), QStringLiteral("127.0.0.1")});
+            QVERIFY(theirs.waitForStarted());
+            QVERIFY(real.openUninstallers(exe, {}).none());
+            theirs.kill();
+            theirs.waitForFinished();
+        }
+        // but while this app is being removed, it may be ours with other rights
+        QVERIFY(!real.openUninstallers(QDir::toNativeSeparators(folder + QStringLiteral("/unins000.exe")), {}).known);
+    }
+
     void aRecordThatIsBeingReadGoesAllTheSame()
     {
         System real(data());
@@ -952,6 +1075,20 @@ private slots:
         real.removeRecord(kApp);
         reader.join();
         QVERIFY(real.recordedApps().isEmpty());
+    }
+
+    void aRecordThatIsBeingReadCanBeReplaced()
+    {
+        System real(data());
+        QVERIFY(real.saveRecord(kApp, "{}"));
+        const QString path = data() + QStringLiteral("/records/") + kApp + QStringLiteral(".json");
+        const HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        QVERIFY(h != INVALID_HANDLE_VALUE);
+        std::thread reader([h] { Sleep(200); CloseHandle(h); });
+        const bool saved = real.saveRecord(kApp, "{\"a\": 1}");
+        reader.join();
+        QVERIFY(saved);
+        QCOMPARE(real.readRecord(kApp).bytes, QByteArray("{\"a\": 1}"));
     }
 
     void messagesHoldNoPath()
@@ -1032,6 +1169,773 @@ private slots:
         QVERIFY(!env.contains(u"ICESUITE_TEST_LEAK") && !env.contains(u"__COMPAT_LAYER"));
         QVERIFY(env.contains(u"SystemRoot=", Qt::CaseInsensitive) && env.contains(u"LOCALAPPDATA=", Qt::CaseInsensitive));
         qunsetenv("__COMPAT_LAYER");
+    }
+
+    // --- removing: judging and refusals ---
+
+    void judgingARemoval_data()
+    {
+        QTest::addColumn<Inventory>("before");
+        QTest::addColumn<Inventory>("after");
+        QTest::addColumn<QString>("left");               // f(older), e(xe), d(at), ? for "can't say"
+        QTest::addColumn<int>("result");
+        const auto inv = [](QList<InstalledApp> l, const QString &error = {}) { Inventory i; i.entries = l; i.error = error; return i; };
+        const Inventory there = inv({entry(Scope::User, QStringLiteral("1.0.0"), 1)}), none = inv({});
+        const auto row = [&](const char *name, const Inventory &a, const char *left, Result r) { QTest::newRow(name) << there << a << QString::fromLatin1(left) << int(r); };
+        row("list unreadable", inv({}, QStringLiteral("x")), "", Result::CantCheck);
+        row("folder unreadable", none, "?", Result::CantCheck);
+        row("installed again", inv({entry(Scope::User, QStringLiteral("1.0.0"), 2)}), "fed", Result::InstalledAgain);
+        row("installed for everyone meanwhile", inv({entry(Scope::Machine, QStringLiteral("1.0.0"), 2)}), "", Result::InstalledAgain);
+        row("nothing happened", there, "fed", Result::NotRemoved);
+        row("only the entry", there, "", Result::EntryLeft);
+        row("the entry, no uninstaller", there, "fd", Result::EntryLeft);
+        row("the entry, no .dat", there, "fe", Result::EntryLeft);
+        row("stopped halfway", none, "fed", Result::RemovalUnfinished);
+        row("stopped halfway, no uninstaller", none, "fd", Result::RemovalUnfinished);
+        row("files left", none, "f", Result::RemovedFilesLeft);
+        row("its uninstaller left", none, "fe", Result::RemovedFilesLeft);
+        row("all gone", none, "", Result::Removed);
+    }
+    void judgingARemoval()
+    {
+        QFETCH(Inventory, before); QFETCH(Inventory, after); QFETCH(QString, left); QFETCH(int, result);
+        Remains r;
+        r.known = !left.contains(u'?');
+        r.folder = left.contains(u'f');
+        r.exe = left.contains(u'e');
+        r.dat = left.contains(u'd');
+        QCOMPARE(int(judgeRemoval(before, after, r)), result);
+    }
+
+    void removalRefusals_data()
+    {
+        QTest::addColumn<int>("which");
+        QTest::addColumn<int>("why");
+        const auto row = [this](const char *name, Refusal why, std::function<void(TestSystem &, InstallRequest &)> change) {
+            m_changes.push_back(change);
+            QTest::newRow(name) << int(m_changes.size() - 1) << int(why);
+        };
+        // the second argument carries: app, and downloadedFile for the app's folder
+        const auto command = [](TestSystem &s) -> QString & { return s.world.entries.entries[0].uninstallCommand; };
+        m_changes.clear();
+        row("as administrator", Refusal::AlwaysElevated, [](TestSystem &s, InstallRequest &) { s.answer = Elevation::AlwaysElevated; });
+        row("the manager itself", Refusal::ThisManager, [](TestSystem &, InstallRequest &r) { r.app = QStringLiteral("icesuite-manager"); });
+        row("not an app id", Refusal::NotInstalled, [](TestSystem &, InstallRequest &r) { r.app = QStringLiteral("..\\x"); });
+        row("not installed", Refusal::NotInstalled, [](TestSystem &s, InstallRequest &) { s.world.entries.entries.clear(); });
+        row("list unreadable", Refusal::CantReadInstalled, [](TestSystem &s, InstallRequest &) { s.world.entries.error = QStringLiteral("no"); });
+        row("for all users", Refusal::InstalledForAll, [](TestSystem &s, InstallRequest &) { s.world.entries.entries[0].scope = Scope::Machine; });
+        row("both ways", Refusal::InstalledForAll, [](TestSystem &s, InstallRequest &) { s.world.entries.entries << entry(Scope::Machine, QStringLiteral("1.0.0"), 1); });
+        row("something unfinished", Refusal::Unfinished, [](TestSystem &s, InstallRequest &r) { QVERIFY(s.saveRecord(r.app, "{}")); });
+        row("open", Refusal::AppIsOpen, [](TestSystem &s, InstallRequest &) { s.open.names << QStringLiteral("app.exe"); });
+        row("open or not, Windows can't say", Refusal::CantTellIfOpen, [](TestSystem &s, InstallRequest &) { s.open.known = false; });
+        row("command with /LOG", Refusal::StrangeUninstaller, [command](TestSystem &s, InstallRequest &) { command(s) += QStringLiteral(" /LOG"); });
+        row("command without quotes", Refusal::StrangeUninstaller, [command](TestSystem &s, InstallRequest &) { command(s).remove(u'"'); });
+        row("another program", Refusal::StrangeUninstaller, [command](TestSystem &s, InstallRequest &) { command(s).replace(QStringLiteral("unins000"), QStringLiteral("app")); });
+        row("no command", Refusal::StrangeUninstaller, [command](TestSystem &s, InstallRequest &) { command(s).clear(); });
+        row("relative path", Refusal::StrangeUninstaller, [command](TestSystem &s, InstallRequest &) { command(s) = QStringLiteral("\"unins000.exe\""); });
+        row("no uninstaller", Refusal::UninstallerMissing, [](TestSystem &, InstallRequest &r) { exeGoes(r.downloadedFile); });
+        row("no .dat", Refusal::UninstallerMissing, [](TestSystem &, InstallRequest &r) { datGoes(r.downloadedFile); });
+        row("empty .dat", Refusal::UninstallerMissing, [](TestSystem &, InstallRequest &r) { writeFile(r.downloadedFile + QStringLiteral("/unins000.dat"), ""); });
+        row("no folder at all", Refusal::UninstallerMissing, [](TestSystem &, InstallRequest &r) { QDir(r.downloadedFile).removeRecursively(); });
+        row("the uninstaller is no program", Refusal::UninstallerMissing, [](TestSystem &, InstallRequest &r) { writeFile(r.downloadedFile + QStringLiteral("/unins000.exe"), "x"); });
+        row("signed, and its texts are missing", Refusal::UninstallerMissing, [](TestSystem &, InstallRequest &r) {
+            exeGoes(r.downloadedFile);
+            QVERIFY(QFile::copy(qEnvironmentVariable("ICESUITE_TEST_SIGNED_FILE"), r.downloadedFile + QStringLiteral("/unins000.exe")));
+        });
+        row("signed, and its texts are empty", Refusal::UninstallerMissing, [](TestSystem &, InstallRequest &r) {
+            exeGoes(r.downloadedFile);
+            QVERIFY(QFile::copy(qEnvironmentVariable("ICESUITE_TEST_SIGNED_FILE"), r.downloadedFile + QStringLiteral("/unins000.exe")));
+            writeFile(r.downloadedFile + QStringLiteral("/unins000.msg"), "");
+        });
+        row("no location in the entry", Refusal::FolderNotAllowed, [](TestSystem &s, InstallRequest &) { s.world.entries.entries[0].location.clear(); });
+        row("the uninstaller is elsewhere", Refusal::FolderNotAllowed, [](TestSystem &s, InstallRequest &r) { s.world.entries.entries[0].location = QFileInfo(r.downloadedFile).path(); });
+        row("the folder is a link", Refusal::FolderNotAllowed, [](TestSystem &s, InstallRequest &r) {
+            const QString link = r.downloadedFile + QStringLiteral("-link");
+            QCOMPARE(QProcess::execute(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"), QDir::toNativeSeparators(link), QDir::toNativeSeparators(r.downloadedFile)}), 0);
+            InstalledApp &a = s.world.entries.entries[0];
+            a.location = QDir::toNativeSeparators(link);
+            a.uninstallCommand = u'"' + QDir::toNativeSeparators(link + QStringLiteral("/unins000.exe")) + u'"';
+        });
+    }
+    void removalRefusals()
+    {
+        QFETCH(int, which); QFETCH(int, why);
+        if (QByteArray(QTest::currentDataTag()).startsWith("signed") && qEnvironmentVariable("ICESUITE_TEST_SIGNED_FILE").isEmpty()) QSKIP("ICESUITE_TEST_SIGNED_FILE not set");
+        World w;
+        TestSystem s(data(), w);
+        InstallRequest r;
+        r.app = kApp;
+        r.downloadedFile = data() + QStringLiteral("-app");
+        w.entries.entries = {appIn(r.downloadedFile)};
+        QVERIFY(!refusal(prepareRemoval(s, {kApp})));    // fine until something is off
+        m_changes[size_t(which)](s, r);
+        const auto no = refusal(prepareRemoval(s, {r.app}));
+        QVERIFY(no.has_value());
+        QCOMPARE(int(*no), why);
+        QVERIFY(s.runFolders().isEmpty() && s.lastProgram.isEmpty());
+    }
+
+    void aSignedUninstallerWithItsTextsIsFine()
+    {
+        const QString signedFile = qEnvironmentVariable("ICESUITE_TEST_SIGNED_FILE"), folder = data() + QStringLiteral("-app");
+        if (signedFile.isEmpty()) QSKIP("ICESUITE_TEST_SIGNED_FILE not set");
+        World w;
+        TestSystem s(data(), w);
+        w.entries.entries = {appIn(folder)};
+        exeGoes(folder);
+        QVERIFY(QFile::copy(signedFile, folder + QStringLiteral("/unins000.exe")));
+        writeFile(folder + QStringLiteral("/unins000.msg"), "x");
+        QVERIFY(!refusal(prepareRemoval(s, {kApp})));
+    }
+
+    void somethingChangedBeforeTheStart()
+    {
+        World w;
+        TestSystem s(data(), w);
+        const QString folder = data() + QStringLiteral("-app");
+        w.entries.entries = {appIn(folder)};
+        auto p = prepareRemoval(s, {kApp});
+        QVERIFY(!refusal(p));
+        w.entries.entries[0].changed = 2;
+        QCOMPARE(int(refusal(runRemoval(s, std::move(std::get<PreparedRemoval>(p)))).value()), int(Refusal::Changed));
+        auto again = prepareRemoval(s, {kApp});
+        QVERIFY(!refusal(again));
+        datGoes(folder);
+        QCOMPARE(int(refusal(runRemoval(s, std::move(std::get<PreparedRemoval>(again)))).value()), int(Refusal::UninstallerMissing));
+        QVERIFY(s.runFolders().isEmpty() && s.lastProgram.isEmpty() && s.recordedApps().isEmpty());
+    }
+
+    void foldersThatHoldMoreAreNotAllowed()
+    {
+        System real(data());
+        const auto no = [&](const QString &folder) { return !real.folderNotAllowed(QDir::toNativeSeparators(folder), kApp).isEmpty(); };
+        const QString profile = qEnvironmentVariable("USERPROFILE"), local = qEnvironmentVariable("LOCALAPPDATA"), windows = qEnvironmentVariable("SystemRoot");
+        QVERIFY(no(QStringLiteral("C:\\")));
+        QVERIFY(no(windows) && no(windows + QStringLiteral("\\System32")));
+        QVERIFY(no(profile) && no(QFileInfo(profile).path()) && no(profile.toUpper()));
+        QVERIFY(no(qEnvironmentVariable("ProgramFiles")) && no(qEnvironmentVariable("ProgramFiles(x86)")));
+        QVERIFY(no(local));
+        QVERIFY(QDir().mkpath(local + QStringLiteral("/Programs/IceSuite")));
+        QVERIFY(no(local + QStringLiteral("/Programs")) && no(local + QStringLiteral("/Programs/IceSuite")));
+        QVERIFY(!no(local + QStringLiteral("/Programs/IceSuite/An App")));
+        QVERIFY(!no(local + QStringLiteral("/Programs/Ice")));           // only the start of a name
+    }
+
+    void aFolderWithAnotherAppInItIsNotAllowed()
+    {
+        System real(data());
+        const QString outer = QDir::toNativeSeparators(QFileInfo(m_dir.path()).canonicalFilePath() + QStringLiteral("/outer"));
+        QVERIFY(QDir().mkpath(outer + QStringLiteral("/other")));
+        QVERIFY(real.folderNotAllowed(outer, kApp).isEmpty());
+        const QString key = QStringLiteral("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\icesuite-made-up-test");
+        const auto reg = [](const QStringList &a) { return QProcess::execute(QStringLiteral("reg"), a); };
+        QCOMPARE(reg({QStringLiteral("add"), key, QStringLiteral("/v"), QStringLiteral("InstallLocation"), QStringLiteral("/d"), outer + QStringLiteral("\\other"), QStringLiteral("/f")}), 0);
+        const QString why = real.folderNotAllowed(outer, kApp), inner = real.folderNotAllowed(outer + QStringLiteral("\\mine"), kApp);
+        QCOMPARE(reg({QStringLiteral("delete"), key, QStringLiteral("/f")}), 0);
+        QVERIFY(!why.isEmpty() && inner.isEmpty());
+        QVERIFY(!why.contains(u'\\'));                                    // no path in a message
+    }
+
+    // --- removing: runs ---
+
+    void removalResults_data()
+    {
+        QTest::addColumn<int>("which");
+        QTest::addColumn<int>("result");
+        QTest::addColumn<bool>("recordStays");
+        const auto row = [this](const char *name, Result r, bool stays, std::function<void(World &, const QString &)> f) {
+            m_removals.push_back(f);
+            QTest::newRow(name) << int(m_removals.size() - 1) << int(r) << stays;
+        };
+        m_removals.clear();
+        row("removed", Result::Removed, false, allGoes);
+        row("a file of the person's stays", Result::RemovedFilesLeft, false, [](World &w, const QString &f) { writeFile(f + QStringLiteral("/mine.txt"), "x"); allGoes(w, f); });
+        row("does nothing", Result::NotRemoved, false, [](World &w, const QString &) { w.exitCode = 1; });
+        row("says fine, does nothing", Result::NotRemoved, false, [](World &, const QString &) {});
+        row("the entry stays", Result::EntryLeft, false, [](World &w, const QString &f) { const auto e = w.entries; allGoes(w, f); w.entries = e; });
+        row("the entry stays, .dat empty", Result::EntryLeft, false, [](World &, const QString &f) { writeFile(f + QStringLiteral("/unins000.dat"), ""); });
+        row("stops after the entry", Result::RemovalUnfinished, true, [](World &w, const QString &) { entryGoes(w); w.exitCode = 1; });
+        row("stops with an empty .dat", Result::RemovedFilesLeft, false, [](World &w, const QString &f) { entryGoes(w); writeFile(f + QStringLiteral("/unins000.dat"), ""); });
+        row("installed again", Result::InstalledAgain, false, [](World &w, const QString &f) { allGoes(w, f); w.entries.entries = {appIn(f, 2)}; });
+        row("the list can't be read", Result::CantCheck, true, [](World &w, const QString &f) { allGoes(w, f); w.entries.error = QStringLiteral("no"); });
+    }
+    void removalResults()
+    {
+        QFETCH(int, which); QFETCH(int, result); QFETCH(bool, recordStays);
+        World w;
+        TestSystem s(data(), w);
+        const QString folder = data() + QStringLiteral("-app");
+        w.entries.entries = {appIn(folder)};
+        w.timeouts = 3;
+        bool canDelete = false;
+        w.installs = [&](World &x) {
+            canDelete = QFile::rename(folder + QStringLiteral("/unins000.dat"), folder + QStringLiteral("/x")) && QFile::rename(folder + QStringLiteral("/x"), folder + QStringLiteral("/unins000.dat"));
+            m_removals[size_t(which)](x, folder);
+        };
+        auto p = prepareRemoval(s, {kApp});
+        QVERIFY(!refusal(p));
+        QCOMPARE(int(refusal(prepareRemoval(s, {kApp})).value()), int(Refusal::Busy));
+        int told = 0;
+        const auto r = runRemoval(s, std::move(std::get<PreparedRemoval>(p)), [&] { ++told; });
+        QVERIFY(!refusal(r));
+        const Outcome &o = std::get<Outcome>(r);
+        QCOMPARE(int(o.result), result);
+        QVERIFY(o.kind == Record::Kind::Removal);
+        QCOMPARE(told, 1);
+        QVERIFY(canDelete);                              // we no longer held its files
+        QCOMPARE(s.lastArguments, QStringList({QStringLiteral("/VERYSILENT"), QStringLiteral("/SUPPRESSMSGBOXES"), QStringLiteral("/NORESTART")}));
+        QCOMPARE(QFileInfo(s.lastProgram).fileName(), QStringLiteral("unins000.exe"));
+        QVERIFY(s.runFolders().isEmpty());
+        QCOMPARE(s.recordedApps().size(), qsizetype(recordStays ? 1 : 0));
+        QCOMPARE(o.removalWaits, o.result == Result::RemovalUnfinished);
+        if (!recordStays) QVERIFY(s.lockedWhenRecordWent);
+    }
+
+    void removalStartsNothing_data()
+    {
+        QTest::addColumn<int>("why");
+        QTest::newRow("needs administrator rights") << int(Refusal::NeedsElevation);
+        QTest::newRow("another file started") << int(Refusal::NotStarted);
+        QTest::newRow("no record possible") << int(Refusal::NotStarted);
+        QTest::newRow("closing, paused") << int(Refusal::Closing);
+        QTest::newRow("closing, recorded") << int(Refusal::Closing);
+    }
+    void removalStartsNothing()
+    {
+        QFETCH(int, why);
+        const QByteArray tag(QTest::currentDataTag());
+        World w;
+        bool ran = false;
+        w.installs = [&](World &) { ran = true; };
+        TestSystem s(data(), w);
+        w.entries.entries = {appIn(data() + QStringLiteral("-app"))};
+        auto p = prepareRemoval(s, {kApp});
+        QVERIFY(!refusal(p));
+        s.needsElevation = tag.startsWith("needs");
+        s.startsOurFile = !tag.startsWith("another");
+        s.recordFails = tag.startsWith("no record");
+        if (tag == "closing, paused") s.stopAt = System::Point::Started;
+        if (tag == "closing, recorded") s.stopAt = System::Point::Recorded;
+        QCOMPARE(int(refusal(runRemoval(s, std::move(std::get<PreparedRemoval>(p)))).value()), why);
+        QVERIFY(!ran && !w.processAlive);
+        QVERIFY(s.runFolders().isEmpty() && s.recordedApps().isEmpty());
+    }
+
+    void removalCrashes_data()
+    {
+        QTest::addColumn<int>("point");
+        QTest::addColumn<bool>("powerCut");
+        QTest::addColumn<int>("result");                 // -1: nothing to report
+        using P = System::Point;
+        QTest::newRow("before the record") << int(P::Started) << false << -1;
+        QTest::newRow("before it may run") << int(P::Recorded) << false << int(Result::NotRemoved);
+        QTest::newRow("while it runs") << int(P::LetGo) << false << int(Result::Removed);
+        QTest::newRow("while it runs, power cut") << int(P::LetGo) << true << int(Result::NotRemoved);
+        QTest::newRow("after it") << int(P::Ended) << false << int(Result::Removed);
+        QTest::newRow("before the clean-up") << int(P::Judged) << false << int(Result::Removed);
+    }
+    void removalCrashes()
+    {
+        QFETCH(int, point); QFETCH(bool, powerCut); QFETCH(int, result);
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        w.entries.entries = {appIn(folder)};
+        w.installs = [&](World &x) { allGoes(x, folder); };
+        bool crashed = false;
+        {
+            TestSystem s(data(), w);
+            s.crashAt = System::Point(point);
+            auto p = prepareRemoval(s, {kApp});
+            QVERIFY(!refusal(p));
+            try { (void)runRemoval(s, std::move(std::get<PreparedRemoval>(p))); } catch (const Crash &) { crashed = true; }
+        }
+        QVERIFY(crashed);
+        if (powerCut) w.processAlive = false;
+        TestSystem next(data(), w);
+        if (result >= 0) {
+            QCOMPARE(int(refusal(prepareRemoval(next, {kApp})).value()), int(Refusal::Unfinished));
+            QCOMPARE(int(refusal(prepare(next, requestFor(m_download, QStringLiteral("1.0.0")))).value()), int(Refusal::Unfinished));
+            QVERIFY(!forgetRemoval(next, kApp));
+        }
+        const auto outcomes = recover(next).outcomes;
+        QCOMPARE(outcomes.size(), size_t(result >= 0 ? 1 : 0));
+        if (result >= 0) QCOMPARE(int(outcomes[0].result), result);
+        QVERIFY(next.runFolders().isEmpty() && next.recordedApps().isEmpty());
+    }
+
+    // Leaves a removal that stopped after Windows' entry was gone.
+    void stopHalfway(World &w, const QString &folder)
+    {
+        w.entries.entries = {appIn(folder)};
+        w.installs = [&](World &x) { entryGoes(x); filesGo(folder); x.exitCode = 1; };
+        TestSystem s(data(), w);
+        QCOMPARE(removed(s), ::result(Result::RemovalUnfinished));
+        w.installs = {};
+    }
+
+    void oneThatStoppedHalfwayIsFinished()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        stopHalfway(w, folder);
+        TestSystem s(data(), w);
+        for (int i = 0; i < 2; ++i) {                                     // named at every start, until it is dealt with
+            const Recovery r = recover(s);
+            QCOMPARE(r.outcomes.size(), size_t(1));
+            QCOMPARE(int(r.outcomes[0].result), int(Result::RemovalUnfinished));
+            QVERIFY(r.outcomes[0].removalWaits);
+            QCOMPARE(s.recordedApps().size(), qsizetype(1));
+        }
+        QCOMPARE(int(refusal(prepare(s, requestFor(m_download, QStringLiteral("1.0.0")))).value()), int(Refusal::RemovalUnfinished));
+        {
+            const auto p = prepareRemoval(s, {kApp});
+            QVERIFY(!refusal(p));
+            QVERIFY(std::get<PreparedRemoval>(p).finishes());
+        }
+        s.needsElevation = true;                                          // one that doesn't start forgets nothing
+        QVERIFY(removed(s).startsWith(u"refused at the start"));
+        s.needsElevation = false;
+        s.stopAt = System::Point::Recorded;
+        QVERIFY(removed(s).startsWith(u"refused at the start"));
+        QCOMPARE(s.recordedApps().size(), qsizetype(1));
+        TestSystem next(data(), w);
+        QCOMPARE(removed(next), ::result(Result::RemovalUnfinished));     // stopped again
+        w.installs = [&](World &x) { allGoes(x, folder); };
+        QCOMPARE(removed(next), ::result(Result::Removed));
+        QVERIFY(next.recordedApps().isEmpty() && next.runFolders().isEmpty());
+    }
+
+    void finishingChecksThePathAgain()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        stopHalfway(w, folder);
+        TestSystem s(data(), w);
+        writeFile(folder + QStringLiteral("/unins000.dat"), "");
+        QCOMPARE(removed(s), refusedFor(Refusal::UninstallerMissing));
+        const QByteArray good = s.readRecord(kApp).bytes;
+        QVERIFY(good.contains("unins000.exe"));
+        QVERIFY(s.saveRecord(kApp, QByteArray(good).replace("unins000.exe", "app.exe")));
+        QCOMPARE(removed(s), refusedFor(Refusal::Unfinished));            // a damaged record is none
+    }
+
+    void aRepairKeepsTheUnfinishedRemoval_data()
+    {
+        QTest::addColumn<bool>("crash");
+        QTest::newRow("runs through") << false;
+        QTest::newRow("crashes") << true;
+    }
+    void aRepairKeepsTheUnfinishedRemoval()
+    {
+        QFETCH(bool, crash);
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        stopHalfway(w, folder);
+        InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+        r.personWantsRepair = true;
+        w.installs = [&](World &x) { x.exitCode = 0; x.entries.entries = {appIn(folder, 5)}; };
+        {
+            TestSystem s(data(), w);
+            if (crash) s.crashAt = System::Point::LetGo;
+            auto p = prepare(s, r);
+            QVERIFY(!refusal(p));
+            try {
+                const auto done = run(s, std::move(std::get<PreparedInstall>(p)));
+                QVERIFY(!refusal(done));
+                QCOMPARE(int(std::get<Outcome>(done).result), int(Result::Installed));
+                QVERIFY(std::get<Outcome>(done).removalWaits);
+            } catch (const Crash &) {}
+        }
+        TestSystem s(data(), w);
+        if (crash) {
+            w.processAlive = false;                                       // a power cut, before it did anything
+            const auto first = recover(s).outcomes;
+            QCOMPARE(first.size(), size_t(1));
+            QCOMPARE(int(first[0].result), int(Result::Interrupted));
+            QVERIFY(first[0].removalWaits);
+            const auto second = recover(s).outcomes;
+            QCOMPARE(int(second[0].result), int(Result::RemovalUnfinished));
+            w.installs = [&](World &x) { allGoes(x, folder); };
+            QCOMPARE(removed(s), ::result(Result::Removed));              // its path was still known
+            return;
+        }
+        // asked once right after the repair; an update waits for the answer
+        r.personWantsRepair = false;
+        QCOMPARE(int(refusal(prepare(s, r)).value_or(Refusal::Busy)), int(Refusal::AppIsBack));
+        const QByteArray record = s.readRecord(kApp).bytes;
+        QVERIFY(forgetRemoval(s, kApp));                                  // kept
+        QVERIFY(!forgetRemoval(s, kApp));
+        QVERIFY(!refusal(prepare(s, r)));
+        QVERIFY(s.saveRecord(kApp, record));                              // or not answered: once more at the next start
+        const auto outcomes = recover(s).outcomes;
+        QCOMPARE(outcomes.size(), size_t(1));
+        QCOMPARE(int(outcomes[0].result), int(Result::KeepOrRemove));
+        QVERIFY(outcomes[0].oldFolder.isEmpty());
+        QVERIFY(recover(s).outcomes.empty());                             // and then silence means keep
+        QVERIFY(!refusal(prepare(s, r)));
+        QVERIFY(!refusal(prepareRemoval(s, {kApp})));                     // an ordinary app again
+        QVERIFY(s.saveRecord(kApp, record));
+        w.entries.entries[0].location = QStringLiteral("C:\\Somewhere\\");  // repaired into another folder: the old one is named
+        const auto elsewhere = recover(s).outcomes;
+        QCOMPARE(int(elsewhere.at(0).result), int(Result::KeepOrRemove));
+        QVERIFY(elsewhere.at(0).oldFolder.endsWith(QFileInfo(folder).fileName()));
+    }
+
+    void whatCantBeCheckedCanBeLookedAtAgain()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        w.entries.entries = {appIn(folder)};
+        w.installs = [&](World &x) { allGoes(x, folder); x.entries.error = QStringLiteral("no"); };
+        TestSystem s(data(), w);
+        QCOMPARE(removed(s), ::result(Result::CantCheck));
+        QCOMPARE(int(recover(s).outcomes.at(0).result), int(Result::CantCheck));
+        w.entries.error.clear();
+        QCOMPARE(int(recover(s).outcomes.at(0).result), int(Result::Removed));
+        QVERIFY(s.recordedApps().isEmpty());
+    }
+
+    void oneThatCantBeCheckedCanBeForgotten()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        w.entries.entries = {appIn(folder)};
+        w.installs = [&](World &x) { x.entries.error = QStringLiteral("no"); };
+        TestSystem s(data(), w);
+        QCOMPARE(removed(s), ::result(Result::CantCheck));
+        QVERIFY(forgetRemoval(s, kApp));
+        QVERIFY(s.recordedApps().isEmpty());
+    }
+
+    // The record is all that still knows where the files are: a full disk must not cost it.
+    void anUnfinishedRemovalSurvivesAFailedSave_data()
+    {
+        QTest::addColumn<bool>("repair");
+        QTest::newRow("after a repair") << true;
+        QTest::newRow("when finishing it is given up") << false;
+    }
+    void anUnfinishedRemovalSurvivesAFailedSave()
+    {
+        QFETCH(bool, repair);
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        stopHalfway(w, folder);
+        {
+            TestSystem s(data(), w);
+            if (repair) {
+                InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+                r.personWantsRepair = true;
+                w.installs = [](World &x) { x.exitCode = 5; };            // it fails, so the app still isn't listed
+                s.savesFailFrom = System::Point::Judged;
+                auto p = prepare(s, r);
+                QVERIFY(!refusal(p));
+                QCOMPARE(int(std::get<Outcome>(run(s, std::move(std::get<PreparedInstall>(p)))).result), int(Result::Failed));
+            } else {
+                s.savesFailFrom = s.stopAt = System::Point::Recorded;
+                QVERIFY(removed(s).startsWith(u"refused at the start"));
+            }
+            QCOMPARE(s.recordedApps().size(), qsizetype(1));
+        }
+        TestSystem next(data(), w);
+        (void)recover(next);
+        QCOMPARE(int(recover(next).outcomes.at(0).result), int(Result::RemovalUnfinished));
+        w.installs = [&](World &x) { allGoes(x, folder); };
+        QCOMPARE(removed(next), ::result(Result::Removed));
+    }
+
+    void aCrashWhileFinishing()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        stopHalfway(w, folder);
+        bool crashed = false;
+        {
+            TestSystem s(data(), w);
+            s.crashAt = System::Point::LetGo;
+            auto p = prepareRemoval(s, {kApp});
+            QVERIFY(!refusal(p));
+            try { (void)runRemoval(s, std::move(std::get<PreparedRemoval>(p))); } catch (const Crash &) { crashed = true; }
+        }
+        QVERIFY(crashed);
+        w.processAlive = false;                                           // a power cut
+        TestSystem next(data(), w);
+        QCOMPARE(int(recover(next).outcomes.at(0).result), int(Result::RemovalUnfinished));
+        w.installs = [&](World &x) { allGoes(x, folder); };
+        QCOMPARE(removed(next), ::result(Result::Removed));
+    }
+
+    void installedAgainByHandIsTheAnswer()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        stopHalfway(w, folder);
+        TestSystem s(data(), w);
+        const QByteArray record = s.readRecord(kApp).bytes;
+        w.entries.entries = {appIn(folder, 7)};
+        const auto outcomes = recover(s).outcomes;
+        QCOMPARE(outcomes.size(), size_t(1));
+        QCOMPARE(int(outcomes[0].result), int(Result::InstalledAgain));
+        QVERIFY(!outcomes[0].removalWaits);
+        QVERIFY(s.recordedApps().isEmpty());
+        QVERIFY(s.saveRecord(kApp, record));                              // also without a new start of the manager
+        QVERIFY(!refusal(prepare(s, requestFor(m_download, QStringLiteral("1.0.0")))));
+        QVERIFY(s.recordedApps().isEmpty());
+    }
+
+    // Windows brings the old entry back (power cut, System Restore): the app isn't there again, its removal is still halfway.
+    void theOldEntryComesBack()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        const InstalledApp old = appIn(folder);
+        for (const bool finishing : {false, true}) {
+            stopHalfway(w, folder);
+            TestSystem s(data(), w);
+            if (finishing) QCOMPARE(removed(s), ::result(Result::RemovalUnfinished));
+            w.entries.entries = {old};
+            QCOMPARE(int(refusal(prepare(s, requestFor(m_download, QStringLiteral("1.0.0")))).value()), int(Refusal::RemovalUnfinished));
+            QCOMPARE(int(recover(s).outcomes.at(0).result), int(Result::NotRemoved));
+            QVERIFY(s.recordedApps().isEmpty());
+        }
+    }
+
+    void aRepairLooksWhetherTheAppIsOpen()
+    {
+        World w;
+        stopHalfway(w, data() + QStringLiteral("-app"));
+        TestSystem s(data(), w);
+        InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+        r.personWantsRepair = true;
+        auto p = prepare(s, r);
+        QVERIFY(!refusal(p));
+        s.open.names << QStringLiteral("app.exe");                        // not listed, but it runs from its old folder
+        QCOMPARE(int(refusal(run(s, std::move(std::get<PreparedInstall>(p)))).value_or(Refusal::Busy)), int(Refusal::AppIsOpen));
+        QCOMPARE(int(refusal(prepare(s, r)).value_or(Refusal::Busy)), int(Refusal::AppIsOpen));
+    }
+
+    // An uninstaller with administrator rights that we didn't see deletes its own .exe a moment later.
+    void theLastFileMayTakeAMoment()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        w.entries.entries = {appIn(folder)};
+        w.installs = [&](World &x) { entryGoes(x); filesGo(folder); datGoes(folder); };
+        TestSystem s(data(), w);
+        int pauses = 0;
+        s.whenPaused = [&] { if (++pauses == 5) { exeGoes(folder); QDir().rmdir(folder); } };
+        QCOMPARE(removed(s), ::result(Result::Removed));
+        w.entries.entries = {appIn(folder)};                              // and one that never goes isn't waited for for long
+        QCOMPARE(removed(s), ::result(Result::RemovedFilesLeft));
+        QVERIFY(pauses < 100);
+    }
+
+    void oneThatWindowsWouldEndWithUsIsWaitedFor()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        w.entries.entries = {appIn(folder)};
+        w.installs = [&](World &x) { allGoes(x, folder); };
+        w.tied = true;
+        w.timeouts = 10;
+        TestSystem s(data(), w);
+        bool mayClose = true;
+        QCOMPARE(removed(s, kApp, [&] { s.stopWaiting(); mayClose = s.mayClose(); }), ::result(Result::Removed));
+        QVERIFY(!mayClose);
+        QVERIFY(s.mayClose());                                            // over, so nothing would be ended
+    }
+
+    void oneThatCantBeToldKeepsTheWindowForGood()
+    {
+        World w;
+        w.entries.entries = {appIn(data() + QStringLiteral("-app"))};
+        w.tied = true;
+        TestSystem s(data(), w);
+        s.uninstallerUnknown = true;
+        QCOMPARE(removed(s), ::result(Result::CantCheck));
+        QVERIFY(!s.mayClose());
+    }
+
+    // The rule itself has its own tests; here, that both ways into a removal ask it.
+    void anotherAppInTheFolderRefusesTheRemoval()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app"), inner = QDir::toNativeSeparators(folder + QStringLiteral("/other"));
+        const QString key = QStringLiteral("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\icesuite-made-up-test");
+        const auto reg = [](const QStringList &a) { return QProcess::execute(QStringLiteral("reg"), a); };
+        TestSystem s(data(), w);
+        w.entries.entries = {appIn(folder)};
+        QVERIFY(QDir().mkpath(inner));
+        QCOMPARE(reg({QStringLiteral("add"), key, QStringLiteral("/v"), QStringLiteral("InstallLocation"), QStringLiteral("/d"), inner, QStringLiteral("/f")}), 0);
+        const auto listed = refusal(prepareRemoval(s, {kApp}));
+        const int gone = reg({QStringLiteral("delete"), key, QStringLiteral("/f")});
+        stopHalfway(w, folder);
+        QCOMPARE(reg({QStringLiteral("add"), key, QStringLiteral("/v"), QStringLiteral("InstallLocation"), QStringLiteral("/d"), inner, QStringLiteral("/f")}), 0);
+        const auto finishing = refusal(prepareRemoval(s, {kApp}));
+        QCOMPARE(reg({QStringLiteral("delete"), key, QStringLiteral("/f")}) + gone, 0);
+        QCOMPARE(int(listed.value_or(Refusal::Busy)), int(Refusal::FolderNotAllowed));
+        QCOMPARE(int(finishing.value_or(Refusal::Busy)), int(Refusal::FolderNotAllowed));
+        QVERIFY(!refusal(prepareRemoval(s, {kApp})));
+    }
+
+    void aLinkIsNoUninstaller_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("the .exe") << QStringLiteral("unins000.exe");
+        QTest::newRow("the .dat") << QStringLiteral("unins000.dat");
+    }
+    void aLinkIsNoUninstaller()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_SYSTEM") != u"1") QSKIP("making a file link needs administrator rights; CI only");
+        QFETCH(QString, name);
+        const QString folder = data() + QStringLiteral("-app"), elsewhere = data() + QStringLiteral("-elsewhere");
+        World w;
+        TestSystem s(data(), w);
+        (void)appIn(elsewhere);
+        w.entries.entries = {appIn(folder)};
+        QVERIFY(QFile::remove(folder + u'/' + name));
+        QCOMPARE(QProcess::execute(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("mklink"), QDir::toNativeSeparators(folder + u'/' + name), QDir::toNativeSeparators(elsewhere + u'/' + name)}), 0);
+        const auto no = refusal(prepareRemoval(s, {kApp}));
+        QVERIFY(no == Refusal::FolderNotAllowed || no == Refusal::UninstallerMissing);      // a link to a .dat has no bytes of its own
+    }
+
+    void someoneElsesUninstallerDoesntHideThatItIsGone()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        w.entries.entries = {appIn(folder)};
+        writeFile(folder + QStringLiteral("/mine.txt"), "x");             // the folder stays, which doesn't count
+        w.installs = [&](World &x) { allGoes(x, folder); };
+        TestSystem s(data(), w);
+        s.uninstallerUnknown = true;
+        QCOMPARE(removed(s), ::result(Result::RemovedFilesLeft));
+        QVERIFY(s.runFolders().isEmpty() && s.recordedApps().isEmpty());
+        // but while something is left, it may be ours
+        w.entries.entries = {appIn(folder)};
+        w.installs = [&](World &x) { entryGoes(x); };
+        QCOMPARE(removed(s), ::result(Result::CantCheck));
+        QCOMPARE(named(recover(s)), QStringList{QStringLiteral("%1 %2").arg(kApp).arg(int(Unresolved::MayStillRun))});
+        QCOMPARE(s.runFolders().size(), qsizetype(1));
+        QVERIFY(!forgetRemoval(s, kApp));
+    }
+
+    void aRemovalIsOverWhenItsSecondProgramIs()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        w.entries.entries = {appIn(folder)};
+        TestSystem s(data(), w);
+        // and the app is started again meanwhile, which must not make this endless
+        w.installs = [&](World &x) { entryGoes(x); x.exitCode = 1; x.secondProgram = 4; s.open.names << QStringLiteral("app.exe"); };
+        w.secondEnds = [&](World &x) { allGoes(x, folder); };
+        QCOMPARE(removed(s), ::result(Result::Removed));
+        QCOMPARE(w.secondProgram, 0);
+    }
+
+    void anOldRecordIsAnInstall()
+    {
+        World w;
+        crashDuringInstall(w);
+        w.processAlive = false;
+        TestSystem s(data(), w);
+        QByteArray old = s.readRecord(kApp).bytes;
+        old.replace("\"format\": 2", "\"format\": 1").replace("    \"kind\": \"install\",\n", "");
+        QVERIFY(!old.contains("kind"));
+        QVERIFY(s.saveRecord(kApp, old));
+        const auto outcomes = recover(s).outcomes;
+        QCOMPARE(outcomes.size(), size_t(1));
+        QCOMPARE(int(outcomes[0].result), int(Result::Interrupted));
+        QVERIFY(outcomes[0].kind == Record::Kind::Install);
+    }
+
+    // --- changes planned for the next restart ---
+
+    void plannedChangesAreReadWhole()
+    {
+        const QString a = QStringLiteral("\\??\\C:\\App\\one.dll"), b = QStringLiteral("\\??\\C:\\New\\two.dll"), c = QStringLiteral("!\\??\\C:\\App\\sub\\two.dll");
+        QCOMPARE(parsePlannedChanges(raw({a, QString(), b, c, QStringLiteral("\\??\\C:\\Application\\x"), QString()})),
+                 QStringList({QStringLiteral("C:\\App\\one.dll"), QStringLiteral("C:\\New\\two.dll"), QStringLiteral("C:\\App\\sub\\two.dll"), QStringLiteral("C:\\Application\\x")}));
+        QVERIFY(parsePlannedChanges({}).isEmpty());
+        QVERIFY(parsePlannedChanges(raw({})).isEmpty());
+        QCOMPARE(inFolder({QStringLiteral("C:\\App\\one.dll"), QStringLiteral("c:\\app"), QStringLiteral("C:\\Application\\x"), QStringLiteral("C:\\")}, QStringLiteral("C:/APP/")),
+                 QStringList({QStringLiteral("C:\\App\\one.dll"), QStringLiteral("c:\\app")}));
+    }
+
+    void aPlannedDeletionHoldsUpAnInstallOnce()
+    {
+        World w;
+        w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };          // in C:\Somewhere
+        TestSystem s(data(), w);
+        s.standard = QStringLiteral("C:\\Standard");
+        InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+        s.planned = std::nullopt;
+        QVERIFY(!refusal(prepare(s, r)));                                 // can't be read: goes on
+        s.planned = QStringList{QStringLiteral("C:\\Other\\a.dll")};
+        QVERIFY(!refusal(prepare(s, r)));
+        s.planned = QStringList{QStringLiteral("C:\\Standard\\a.dll")};
+        QCOMPARE(int(refusal(prepare(s, r)).value()), int(Refusal::RestartFirst));
+        QCOMPARE(int(refusal(prepare(s, r)).value()), int(Refusal::RestartFirst));     // no restart yet
+        r.personGoesOn = true;
+        QVERIFY(!refusal(prepare(s, r)));
+        r.personGoesOn = false;
+        s.started += 3600 * 1000;                                         // restarted, and it is still planned
+        QVERIFY(!refusal(prepare(s, r)));
+        s.planned = QStringList{QStringLiteral("C:\\Standard\\b.dll")};   // something new
+        QCOMPARE(int(refusal(prepare(s, r)).value()), int(Refusal::RestartFirst));
+    }
+
+    void aPlannedDeletionIsToldAfterwards()
+    {
+        World w;
+        w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
+        TestSystem s(data(), w);
+        s.planned = QStringList{QStringLiteral("C:\\Somewhere\\a.dll")};
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        QVERIFY(!refusal(p));
+        const auto r = run(s, std::move(std::get<PreparedInstall>(p)));
+        QCOMPARE(int(std::get<Outcome>(r).result), int(Result::Installed));
+        QVERIFY(std::get<Outcome>(r).restart);
+    }
+
+    void windowsOwnListIsRead()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_SYSTEM") != u"1") QSKIP("changes what the next restart does; CI only");
+        System real(data());
+        const QString folder = QDir::toNativeSeparators(data() + QStringLiteral("-app"));
+        QVERIFY(QDir().mkpath(folder));
+        writeFile(folder + QStringLiteral("/a.dll"), "x");
+        const auto before = real.plannedChanges();
+        QVERIFY(before.has_value());
+        QVERIFY(inFolder(*before, folder).isEmpty());
+        QVERIFY(MoveFileExW(reinterpret_cast<LPCWSTR>((folder + QStringLiteral("\\a.dll")).utf16()), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT));
+        const auto after = real.plannedChanges();
+        QVERIFY(after.has_value());
+        QCOMPARE(inFolder(*after, folder).size(), qsizetype(1));
+    }
+
+    void oneThatWindowsWouldEndWithUsKeepsTheWindow()
+    {
+        System real(data());
+        QVERIFY(real.mayClose());
+        {
+            const auto one = real.stayOpen(), two = real.stayOpen();
+            QVERIFY(!real.mayClose());
+        }
+        QVERIFY(real.mayClose());
+    }
+
+    void whatIsLeftOnTheDisk()
+    {
+        System real(data());
+        const QString folder = data() + QStringLiteral("-app"), exe = QDir::toNativeSeparators(folder + QStringLiteral("/unins000.exe"));
+        const auto look = [&](const QString &p) { const Remains r = real.remains(p); return QStringLiteral("%1%2%3%4").arg(int(r.known)).arg(int(r.folder)).arg(int(r.exe)).arg(int(r.dat)); };
+        QCOMPARE(look(exe), QStringLiteral("1000"));
+        (void)appIn(folder);
+        QCOMPARE(look(exe), QStringLiteral("1111"));
+        writeFile(folder + QStringLiteral("/unins000.dat"), "");
+        QCOMPARE(look(exe), QStringLiteral("1110"));
+        exeGoes(folder);
+        QCOMPARE(look(exe), QStringLiteral("1100"));
+        QVERIFY(!real.remains(QStringLiteral("Q:\\App\\unins000.exe")).known);      // a drive that isn't there
     }
 
     // --- real installers ---
@@ -1187,8 +2091,116 @@ private slots:
         uninstall(app);
     }
 
+    // --- real uninstallers ---
+
+    // Installs a made-up app; its folder, or nothing.
+    QString installed(LiveSystem &s, const char *file, const QString &app)
+    {
+        auto p = prepare(s, requestFor(installer(file), QStringLiteral("1.0.0"), app));
+        if (refusal(p)) return {};
+        const auto r = run(s, std::move(std::get<PreparedInstall>(p)), stuck);
+        if (refusal(r) || std::get<Outcome>(r).result != Result::Installed) return {};
+        return findInstalled(app).entries.value(0).location;
+    }
+
+    void aRealAppIsRemoved()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_INSTALLERS").isEmpty()) QSKIP("ICESUITE_TEST_INSTALLERS not set");
+        LiveSystem s(data());
+        QString folder = installed(s, "good-1.0.0.exe", kApp);
+        QVERIFY(!folder.isEmpty());
+        QCOMPARE(removed(s, kApp, stuck), ::result(Result::Removed));
+        QVERIFY(findInstalled(kApp).entries.isEmpty() && !QDir(folder).exists());
+
+        folder = installed(s, "good-1.0.0.exe", kApp);                    // with a file of the person's own
+        writeFile(QDir(folder).filePath(QStringLiteral("mine.txt")), "x");
+        QCOMPARE(removed(s, kApp, stuck), ::result(Result::RemovedFilesLeft));
+        QCOMPARE(QDir(folder).entryList(QDir::Files), QStringList{QStringLiteral("mine.txt")});
+        QVERIFY(QDir(folder).removeRecursively());
+
+        folder = installed(s, "good-1.0.0.exe", kApp);                    // while another program holds one of its files
+        const QString held = QDir(folder).filePath(QStringLiteral("app.exe"));
+        const HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(held.utf16()), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        QVERIFY(h != INVALID_HANDLE_VALUE);
+        const QString r = removed(s, kApp, stuck);
+        CloseHandle(h);
+        QCOMPARE(r, ::result(Result::RemovedFilesLeft));
+        QCOMPARE(QDir(folder).entryList(QDir::Files), QStringList{QStringLiteral("app.exe")});
+        QVERIFY(QDir(folder).removeRecursively());
+        QVERIFY(s.runFolders().isEmpty() && s.recordedApps().isEmpty());
+    }
+
+    void aRealRemovalSurvivesOurCrash()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_INSTALLERS").isEmpty()) QSKIP("ICESUITE_TEST_INSTALLERS not set");
+        const QString many = QStringLiteral("icesuite-live-many");
+        bool crashed = false;
+        QString folder;
+        {
+            LiveSystem s(data());
+            folder = installed(s, "many-1.0.0.exe", many);
+            QVERIFY(!folder.isEmpty());
+            s.crashAt = System::Point::LetGo;
+            auto p = prepareRemoval(s, {many});
+            QVERIFY(!refusal(p));
+            try { (void)runRemoval(s, std::move(std::get<PreparedRemoval>(p))); } catch (const Crash &) { crashed = true; }
+        }
+        QVERIFY(crashed);
+        LiveSystem next(data());
+        const auto outcomes = recover(next, {{}, {}, [](const QString &) { stuck(); }}).outcomes;
+        QCOMPARE(outcomes.size(), size_t(1));
+        QCOMPARE(int(outcomes[0].result), int(Result::Removed));
+        QVERIFY(!QDir(folder).exists());
+        QVERIFY(next.recordedApps().isEmpty());
+        QTRY_VERIFY((recover(next), next.runFolders().isEmpty()));
+    }
+
+    // Ends one of the uninstaller's two programs once Windows' entry is gone.
+    void aRealRemovalIsStopped_data()
+    {
+        QTest::addColumn<bool>("first");
+        QTest::newRow("the first program ends, the second goes on") << true;
+        QTest::newRow("the second ends halfway") << false;
+    }
+    void aRealRemovalIsStopped()
+    {
+        if (qEnvironmentVariable("ICESUITE_TEST_INSTALLERS").isEmpty()) QSKIP("ICESUITE_TEST_INSTALLERS not set");
+        QFETCH(bool, first);
+        const QString many = QStringLiteral("icesuite-live-many");
+        LiveSystem s(data());
+        const QString folder = installed(s, "many-1.0.0.exe", many);
+        QVERIFY(!folder.isEmpty());
+        std::atomic<bool> ended{false}, enough{false};
+        std::thread killer([&] {
+            HANDLE h = nullptr;
+            while (!enough && !h) {
+                if (const DWORD second = programNamed(L"_unins.tmp"))
+                    h = OpenProcess(PROCESS_TERMINATE, FALSE, first ? programNamed(L"unins000.exe") : second);
+            }
+            while (!enough && !findInstalled(many).entries.isEmpty()) {}
+            if (h && !enough) ended = TerminateProcess(h, 1);
+            if (h) CloseHandle(h);
+        });
+        const QString r = removed(s, many, stuck);
+        enough = true;
+        killer.join();
+        QVERIFY(ended);
+        if (first) {
+            QCOMPARE(r, ::result(Result::Removed));
+        } else {
+            QCOMPARE(r, ::result(Result::RemovalUnfinished));
+            QVERIFY(QFile::exists(QDir(folder).filePath(QStringLiteral("unins000.dat"))));
+            QCOMPARE(removed(s, many, stuck), ::result(Result::Removed));              // finished
+        }
+        QVERIFY(!QDir(folder).exists());
+        QVERIFY(s.recordedApps().isEmpty());
+        QTRY_VERIFY((recover(s), s.runFolders().isEmpty()));
+    }
+
+
 private:
     std::vector<std::function<void(TestSystem &, InstallRequest &)>> m_changes;
+    std::vector<std::function<void(World &, const QString &)>> m_removals;
 };
 
 QTEST_GUILESS_MAIN(TstRunner)

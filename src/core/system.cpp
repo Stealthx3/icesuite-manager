@@ -1,7 +1,11 @@
 #include "system.h"
 
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -15,6 +19,7 @@
 #endif
 #include <windows.h>
 #include <sddl.h>
+#include <shlobj.h>
 #include <tlhelp32.h>
 #include <userenv.h>
 
@@ -88,13 +93,15 @@ QString realProgramOf(HANDLE process)
 // The names of the programs in an app's folder, in lower case. False when there is too much in it to look through.
 bool programNames(const QString &folder, QSet<QString> *names)
 {
+    // nearly every app has one of these, so the name says nothing
+    static const QRegularExpression uninstaller(QStringLiteral("\\Aunins[0-9]+\\.exe\\z"));
     int left = 20000;
     QDirIterator it(folder, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         if (--left < 0) return false;
         it.next();
         const QString name = it.fileName().toLower();
-        if (name.endsWith(u".exe")) names->insert(name);
+        if (name.endsWith(u".exe") && !uninstaller.match(name).hasMatch()) names->insert(name);
     }
     return true;
 }
@@ -157,9 +164,13 @@ public:
         // in between ends an installer that has barely begun; the other way round it would leave one paused for ever.
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION none{};
         // If untying fails, never close the job while we live, because closing it would end the installer.
-        if (!SetInformationJobObject(m_job.get(), JobObjectExtendedLimitInformation, &none, sizeof(none))) m_job.leak();
+        if (!SetInformationJobObject(m_job.get(), JobObjectExtendedLimitInformation, &none, sizeof(none))) {
+            m_job.leak();
+            m_endsWithUs = true;
+        }
         return true;
     }
+    bool endsWithUs() const override { return m_endsWithUs; }
     Wait wait(int ms) override
     {
         switch (WaitForSingleObject(m_process.get(), DWORD(ms))) {
@@ -179,6 +190,7 @@ private:
     Handle m_process, m_thread, m_job;
     quint32 m_id;
     quint64 m_start;
+    bool m_endsWithUs = false;
 };
 
 // This user's environment as Windows makes it at sign-in, not ours: nothing we were started with is passed on.
@@ -218,6 +230,49 @@ bool isRunFolderName(const QString &name)
 
 QString installerName(const QString &runFolder) { return QStringLiteral("installer-") + runFolder.mid(4, 8); }
 
+QString folderOf(const QString &program)
+{
+    const QString p = QDir::toNativeSeparators(program);
+    return p.left(p.lastIndexOf(u'\\'));
+}
+
+QStringList parsePlannedChanges(const QByteArray &utf16)
+{
+    // split at every end of text, over the whole length: an empty text in the middle is a deletion's second half, not the end
+    const QString all(reinterpret_cast<const QChar *>(utf16.constData()), utf16.size() / 2);
+    QStringList paths;
+    for (QString p : all.split(QChar(u'\0'), Qt::SkipEmptyParts)) {
+        const qsizetype at = p.indexOf(u"\\??\\");          // what is before it, such as "!", says how to move
+        if (at >= 0) p = p.mid(at + 4);
+        else if (p.startsWith(u'!')) p = p.mid(1);
+        if (!p.isEmpty()) paths << p;
+    }
+    return paths;
+}
+
+QStringList inFolder(const QStringList &paths, const QString &folder)
+{
+    const auto spelledOut = [](const QString &path) {      // short names ("RUNNER~1") where Windows can tell what they mean
+        if (!path.contains(u'~')) return path;
+        std::vector<wchar_t> buf(32768);
+        QString known = path, rest;                        // the last parts may be gone already
+        while (known.size() > 3) {
+            const DWORD n = GetLongPathNameW(wide(known), buf.data(), DWORD(buf.size()));
+            if (n > 0 && n < buf.size()) return QString::fromWCharArray(buf.data(), int(n)) + rest;
+            const qsizetype cut = known.lastIndexOf(u'\\');
+            if (cut < 0) break;
+            rest = known.mid(cut) + rest;
+            known = known.left(cut);
+        }
+        return path;
+    };
+    const QString in = spelledOut(QDir::toNativeSeparators(QDir::cleanPath(folder))) + u'\\';
+    QStringList found;
+    for (const QString &p : paths)
+        if ((spelledOut(QDir::toNativeSeparators(p)) + u'\\').startsWith(in, Qt::CaseInsensitive)) found << p;
+    return found;
+}
+
 System::System(const QString &dataFolder) : m_data(QDir::cleanPath(QDir(dataFolder).absolutePath())) {}
 System::~System() = default;
 
@@ -253,18 +308,40 @@ Elevation System::elevation() const
 
 Inventory System::installed(const QString &app) const { return findInstalled(app); }
 
+namespace {
+// Looks at every running program. `ours` gets real paths. One that we may not look at makes the answer "can't say" when its
+// name is among the suspects; most of those are Windows' own or another account's.
+OpenPrograms lookAtPrograms(const std::function<bool(const QString &)> &ours, const QSet<QString> &suspects, bool suspectAll,
+                            const std::function<bool(const QString &)> &maybeOurs = {})
+{
+    const Handle all(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    PROCESSENTRY32W e{};
+    e.dwSize = sizeof(e);
+    if (!all || !Process32FirstW(all.get(), &e)) return {{}, false};
+    OpenPrograms found;
+    bool unseen = false;
+    do {
+        const QString name = QString::fromWCharArray(e.szExeFile);
+        const Handle p(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID));
+        const QString program = p ? realProgramOf(p.get()) : QString();
+        if (!program.isEmpty() && ours(program)) found.names << name;
+        // our installer looks like this once it was given another account's rights, and an app that is open in another account
+        else if (program.isEmpty() && (suspectAll || suspects.contains(name.toLower()))) unseen = true;
+        else if (!program.isEmpty() && maybeOurs && maybeOurs(program)) unseen = true;
+    } while (Process32NextW(all.get(), &e));
+    found.known = GetLastError() == ERROR_NO_MORE_FILES && !unseen;
+    found.names.removeDuplicates();
+    return found;
+}
+} // namespace
+
 OpenPrograms System::openPrograms(const QString &folder) const
 {
     if (folder.isEmpty()) return {{}, false};
     bool missing = false;
     const QString in = realFolder(folder, &missing);
     if (missing) return {{}, true};                       // nothing can run from a folder that isn't there
-    const Handle all(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
-    PROCESSENTRY32W e{};
-    e.dwSize = sizeof(e);
-    if (in.isEmpty() || !all || !Process32FirstW(all.get(), &e)) return {{}, false};
-    OpenPrograms found;
-    // Most programs we may not look at are Windows' own or another account's. Only their names are left to go by.
+    if (in.isEmpty()) return {{}, false};
     QSet<QString> suspects;
     bool listed = true;
     const QString path = QDir::cleanPath(folder), run = path.section(u'/', -1);
@@ -272,18 +349,169 @@ OpenPrograms System::openPrograms(const QString &folder) const
         suspects = {installerName(run) + QStringLiteral(".exe"), installerName(run) + QStringLiteral(".tmp")};
     else
         listed = programNames(folder, &suspects);
-    bool unseen = false;
-    do {
-        const QString name = QString::fromWCharArray(e.szExeFile);
-        const Handle p(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID));
-        const QString program = p ? realProgramOf(p.get()) : QString();
-        if (program.startsWith(in, Qt::CaseInsensitive)) found.names << name;
-        // our installer looks like this once it was given another account's rights, and an app that is open in another account
-        else if (program.isEmpty() && (!listed || suspects.contains(name.toLower()))) unseen = true;
-    } while (Process32NextW(all.get(), &e));
-    found.known = GetLastError() == ERROR_NO_MORE_FILES && !unseen;
-    found.names.removeDuplicates();
-    return found;
+    return lookAtPrograms([&](const QString &program) { return program.startsWith(in, Qt::CaseInsensitive); }, suspects, !listed);
+}
+
+OpenPrograms System::openUninstallers(const QString &uninstaller, const QString &runFolder) const
+{
+    bool missing = false;
+    const QString in = runFolder.isEmpty() ? QString() : realFolder(runFolder, &missing);
+    if (in.isEmpty() && !missing && !runFolder.isEmpty()) return {{}, false};
+    const QString program = QDir::toNativeSeparators(uninstaller);
+    bool noRuns = false;
+    const QString runs = realFolder(m_data + QStringLiteral("/runs"), &noRuns);
+    return lookAtPrograms([&](const QString &p) {
+        return p.compare(program, Qt::CaseInsensitive) == 0 || (!in.isEmpty() && p.startsWith(in, Qt::CaseInsensitive));
+    }, {QFileInfo(uninstaller).fileName().toLower(), QStringLiteral("_unins.tmp")}, false, [&](const QString &p) {
+        return p.endsWith(u"\\_unins.tmp", Qt::CaseInsensitive) && (runs.isEmpty() || !p.startsWith(runs, Qt::CaseInsensitive));
+    });
+}
+
+Remains System::remains(const QString &uninstaller) const
+{
+    Remains r;
+    const auto there = [&r](const QString &path, bool *empty) {
+        const Handle h = openItself(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+        const DWORD why = h ? 0 : GetLastError();
+        FILE_STANDARD_INFO info{};
+        if (h && empty) {
+            if (GetFileInformationByHandleEx(h.get(), FileStandardInfo, &info, sizeof(info))) *empty = info.EndOfFile.QuadPart == 0;
+            else r.known = false;
+        }
+        if (!h && why != ERROR_FILE_NOT_FOUND && why != ERROR_PATH_NOT_FOUND) r.known = false;
+        return bool(h);
+    };
+    bool empty = false;
+    r.folder = there(folderOf(uninstaller), nullptr);
+    r.exe = there(uninstaller, nullptr);
+    r.dat = there(uninstaller.chopped(4) + QStringLiteral(".dat"), &empty) && !empty;
+    // a drive that isn't there looks the same as a deleted folder
+    if (!r.folder && !there(uninstaller.left(3), nullptr)) r.known = false;
+    return r;
+}
+
+namespace {
+QString knownFolder(const KNOWNFOLDERID &id)
+{
+    wchar_t *p = nullptr;
+    const HRESULT ok = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, nullptr, &p);
+    const QString path = SUCCEEDED(ok) && p ? QString::fromWCharArray(p) : QString();
+    CoTaskMemFree(p);
+    return path;
+}
+// Where every listed app says it is, except this one. Nothing when a list can't be read to its end.
+std::optional<QStringList> otherApps(const QString &app)
+{
+    QStringList l;
+    const struct { HKEY root; REGSAM view; } places[] = {{HKEY_CURRENT_USER, KEY_WOW64_64KEY}, {HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY}, {HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY}};
+    for (const auto &p : places) {
+        HKEY list = nullptr;
+        const LSTATUS opened = RegOpenKeyExW(p.root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, KEY_READ | p.view, &list);
+        if (opened == ERROR_FILE_NOT_FOUND) continue;      // this list doesn't exist
+        if (opened != ERROR_SUCCESS) return std::nullopt;
+        wchar_t key[256];                                  // the longest name a key can have
+        LSTATUS more = ERROR_SUCCESS;
+        for (DWORD i = 0, n = 256; (more = RegEnumKeyExW(list, i, key, &n, nullptr, nullptr, nullptr, nullptr)) == ERROR_SUCCESS; ++i, n = 256) {
+            if (QString::fromWCharArray(key, int(n)).compare(uninstallKeyFor(app), Qt::CaseInsensitive) == 0) continue;
+            std::vector<wchar_t> text(32768);
+            DWORD bytes = DWORD(text.size() * sizeof(wchar_t));
+            if (RegGetValueW(list, key, L"InstallLocation", RRF_RT_REG_SZ, nullptr, text.data(), &bytes) != ERROR_SUCCESS) continue;
+            const QString where = QString::fromWCharArray(text.data()).remove(u'"').trimmed();
+            if (!where.isEmpty()) l << where;
+        }
+        RegCloseKey(list);
+        if (more != ERROR_NO_MORE_ITEMS) return std::nullopt;
+    }
+    return l;
+}
+} // namespace
+
+QString System::folderNotAllowed(const QString &folder, const QString &app) const
+{
+    const QString drive = folder.left(3);
+    if (drive.size() < 3 || folder.size() <= 3) return QStringLiteral("it is a whole drive");
+    const UINT type = GetDriveTypeW(wide(drive));
+    if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE && type != DRIVE_RAMDISK) return QStringLiteral("it isn't on a drive of this PC");
+    const QString mine = folder + u'\\';
+    const auto holds = [&mine](const QString &other) {     // it is that folder, or above it; by real paths
+        bool missing = false;
+        const QString real = realFolder(other, &missing);
+        return !real.isEmpty() && real.startsWith(mine, Qt::CaseInsensitive);
+    };
+    const QString local = knownFolder(FOLDERID_LocalAppData), windows = knownFolder(FOLDERID_Windows), profile = knownFolder(FOLDERID_Profile);
+    if (local.isEmpty() || windows.isEmpty() || profile.isEmpty()) return QStringLiteral("Windows didn't say where its own folders are");
+    for (const QString &p : {profile, windows, knownFolder(FOLDERID_ProgramFilesX64), knownFolder(FOLDERID_ProgramFilesX86), local, knownFolder(FOLDERID_RoamingAppData),
+                             local + QStringLiteral("\\Programs"), local + QStringLiteral("\\Programs\\IceSuite")})
+        if (!p.isEmpty() && holds(p)) return QStringLiteral("it is a folder that many programs share");
+    bool missing = false;
+    if (const QString w = realFolder(windows, &missing); w.isEmpty() || mine.startsWith(w, Qt::CaseInsensitive)) return QStringLiteral("it is in Windows' own folder");
+    const auto others = otherApps(app);
+    if (!others) return QStringLiteral("Windows' list of installed apps couldn't be read");
+    for (const QString &p : *others)
+        if (QDir::isAbsolutePath(p) && !p.startsWith(u"\\\\") && holds(p)) return QStringLiteral("another app is in it");
+    return {};
+}
+
+std::optional<QStringList> System::plannedChanges() const
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager", 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) return std::nullopt;
+    QStringList paths;
+    bool ok = true;
+    for (const wchar_t *name : {L"PendingFileRenameOperations", L"PendingFileRenameOperations2"}) {
+        QByteArray raw;
+        DWORD bytes = 0;
+        LSTATUS s = RegQueryValueExW(key, name, nullptr, nullptr, nullptr, &bytes);
+        for (int i = 0; i < 5 && (s == ERROR_SUCCESS || s == ERROR_MORE_DATA); ++i) {   // it may grow in between
+            raw.resize(qsizetype(bytes) + 2);
+            bytes = DWORD(raw.size());
+            s = RegQueryValueExW(key, name, nullptr, nullptr, reinterpret_cast<BYTE *>(raw.data()), &bytes);
+            if (s == ERROR_SUCCESS) { raw.resize(qsizetype(bytes)); break; }
+        }
+        if (s == ERROR_SUCCESS) paths << parsePlannedChanges(raw);
+        else if (s != ERROR_FILE_NOT_FOUND) ok = false;
+    }
+    RegCloseKey(key);
+    return ok ? std::optional(paths) : std::nullopt;
+}
+
+QString System::standardFolder(const QString &name) const
+{
+    const QString local = knownFolder(FOLDERID_LocalAppData);
+    return local.isEmpty() || name.isEmpty() ? QString() : local + QStringLiteral("\\Programs\\IceSuite\\") + name;
+}
+
+qint64 System::startedAt() const { return QDateTime::currentMSecsSinceEpoch() - qint64(GetTickCount64()); }
+
+bool System::outlivedARestart(const QString &app, const QStringList &changes)
+{
+    if (uninstallKeyFor(app).isEmpty()) return false;
+    QStringList sorted = changes;
+    sorted.sort(Qt::CaseInsensitive);
+    // only a checksum is written: the paths hold the user's name
+    const QByteArray which = QCryptographicHash::hash(sorted.join(u'\n').toLower().toUtf8(), QCryptographicHash::Sha256).toHex();
+    const QString path = m_data + QStringLiteral("/planned/") + app;
+    QFile f(path);
+    if (f.open(QIODevice::ReadOnly)) {
+        const QList<QByteArray> parts = f.read(200).split(' ');
+        f.close();
+        constexpr qint64 kClockSlack = 60 * 1000;          // the clock may have been set meanwhile
+        if (parts.size() == 2 && parts[0] == which) return startedAt() > parts[1].toLongLong() + kClockSlack;
+    }
+    QDir().mkpath(m_data + QStringLiteral("/planned"));
+    QSaveFile out(path);
+    if (out.open(QIODevice::WriteOnly) && out.write(which + ' ' + QByteArray::number(startedAt())) > 0) out.commit();
+    return false;
+}
+
+std::unique_ptr<Hold> System::stayOpen()
+{
+    struct Open : Hold {
+        explicit Open(std::atomic<int> &n) : count(n) { ++count; }
+        ~Open() override { --count; }
+        std::atomic<int> &count;
+    };
+    return std::make_unique<Open>(m_tied);
 }
 
 void System::pause(int ms) const { Sleep(DWORD(ms)); }
@@ -448,8 +676,12 @@ std::unique_ptr<InstallerProcess> System::findProcess(quint32 id, quint64 startT
 bool System::saveRecord(const QString &app, const QByteArray &json)
 {
     if (uninstallKeyFor(app).isEmpty() || !QDir().mkpath(m_data + QStringLiteral("/records"))) return false;
-    QSaveFile f(m_data + QStringLiteral("/records/%1.json").arg(app));       // written beside it, flushed, then renamed
-    return f.open(QIODevice::WriteOnly) && f.write(json) == json.size() && f.commit();
+    for (int i = 0; i < 20; ++i) {                                           // another program may have it open for a moment
+        if (i > 0) Sleep(50);
+        QSaveFile f(m_data + QStringLiteral("/records/%1.json").arg(app));   // written beside it, flushed, then renamed
+        if (f.open(QIODevice::WriteOnly) && f.write(json) == json.size() && f.commit()) return true;
+    }
+    return false;
 }
 
 QStringList System::recordedApps() const

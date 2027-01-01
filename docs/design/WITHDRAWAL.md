@@ -1,6 +1,7 @@
 # Proposal: withdrawing a version, an app or a key
 
-Status: **proposal, 1 January 2027. Nothing is built.** It adds to [FEED-SIGNING.md](FEED-SIGNING.md), whose method the owner agreed to
+Status: **the fields, the 14 and 30 days and deleting the installer were decided on 1 January 2027 by the coordinating session (owner's
+veto open). The weekly note is the owner's to decide (row 2as). Nothing is built.** It adds to [FEED-SIGNING.md](FEED-SIGNING.md), whose method the owner agreed to
 on 31 December (row 2n). Withdrawn *certificates* are a different matter: [REVOCATION.md](REVOCATION.md).
 
 **In short:** the signed app list also says what was withdrawn. The manager warns and recommends; it never removes, closes or blocks
@@ -15,7 +16,8 @@ an installed app. One change to the agreed method goes to the owner: a small wee
 | The list key | The first valid list signed by the **spare** retires it for good (already agreed) | The spare, which is never on GitHub |
 
 **Deleting the installer works at once, also against old lists.** Every list names the exact address, so nobody can install the version
-from a list that was held back. A copy stays with the owner, to find out what went wrong.
+from a list that was held back. A copy is made first, to find out what went wrong, and checked against the list's SHA-256. Without it the
+command refuses to delete. On stable the deletion is part of what the owner approves; on test the publisher does it by itself.
 
 **If the leaked key is the one that signs,** the thief could sign a false withdrawal, or leave a real one out. So a withdrawal from a key
 is only worth as much as the key, and the answer is the spare, not a third key for withdrawals. A false one can do little: a warning, and
@@ -31,7 +33,8 @@ an offer that the person has to accept. What remains open, as agreed: a thief wi
 
 - **Going back is offered only when we say so** (`goBackTo`), after trying it. An older version can damage newer data.
 - "Later" closes the message. The mark at the app stays until the version is gone.
-- A security reason is shown as an error, any other as a notice. The sentence comes from us, at most 200 characters, shown as plain text.
+- A security reason is shown as an error, any other as a notice. The sentence comes from us and is checked like every other
+  text from the list, by the publisher and again by the manager: one clean line, at most 200 characters, plain text, no links.
 - A withdrawn version is never installed, updated to or repaired with. Going back never happens by itself.
 
 ## Offline, or held back on purpose
@@ -54,6 +57,16 @@ withdrawal. Today nobody can tell which. A second, weaker key signs every week, 
 the list. FEED-SIGNING.md turned this down because a broken weekly job would stop every install. Here it stops nothing: without the note
 the manager only says so after 14 days. The test channel needs no second key; its publisher renews the whole list each week.
 Without the note, a hidden withdrawal shows after 60 days at the earliest, as agreed now.
+
+**Who notices when the note stops coming?** GitHub switches scheduled jobs off after 60 days without activity in the repository, and a
+job that is switched off can't report itself. So the watching happens in two other places, both from day 8, six days before anyone
+sees "the list is old":
+
+- **The test channel's publishing job** looks at stable's note, too, and fails if it is older than 8 days. GitHub mails a failed job to
+  the owner. It runs in another repository, but it is a scheduled job as well, so it isn't enough alone.
+- **The weekly report on Wednesdays** gives the note's age. It doesn't run on GitHub, so it also notices when both jobs are off.
+
+To put it right, the owner starts the job by hand, which also switches it on again (about 2 minutes).
 
 ## A clock that is wrong
 
@@ -81,7 +94,8 @@ same signed file, as optional fields of version 1:
 ```
 
 - `versions` is a list of exact versions, or `["*"]` for the whole app. `reason` is `security` or `broken`.
-- One command, `withdraw-windows`: writes the entry, takes the version out of the feed, deletes its installer, builds and signs the list.
+- One command, `withdraw-windows`: writes the entry, takes the version out of the feed, makes and
+  checks the copy, builds and signs the list, and deletes the installer last.
   It refuses a `goBackTo` that the feed doesn't have, and keeps that version beyond the usual three.
 - Entries are never dropped, and a withdrawn version number is never used again; `check` refuses both.
 - `windows/current.json` and its `.sig`: the weekly note (channel, sequence, date), if the owner agrees.
@@ -105,6 +119,4 @@ same signed file, as optional fields of version 1:
 | **Added without changing it** | `withdrawn` and `signedAt` in the list, the 30 days since the last accepted list, keeping the list on disk |
 | **Changed, for the owner** | The weekly note with its own weak key; "say so" after 14 days instead of 60; the server's time can end a list |
 
-**To decide**
-1. Coordinating session: the fields, the 14 and 30 days, and deleting the installer.
-2. Owner: the weekly note for stable. I recommend yes. Without it everything else here still works, but a hidden withdrawal stays hidden longer.
+**Still to decide**, by the owner, together with the sitting for the keys: the weekly note for stable (row 2as). I recommend yes. Without it everything else here still works, but a hidden withdrawal stays hidden longer.

@@ -49,6 +49,8 @@ enum class Refusal {
 struct Refused {
     Refusal why;
     QString detail;
+    bool removalWaits = false;         // a removal that stopped halfway is on record: when nothing else helps, it can be forgotten
+    QString oldFolder;                 // where its files are, if any may still be there. For the window only, as in Outcome
 };
 
 struct InstallRequest {
@@ -123,10 +125,11 @@ struct Outcome {
     Record::Kind kind = Record::Kind::Install;
     bool removalWaits = false;            // a removal that stopped halfway is still on record. When an install has this and the app
                                           // is there: ask now whether to remove or keep it (prepareRemoval, forgetRemoval)
-    QString oldFolder;                    // with that question, or for information when someone installed the app again by hand:
-                                          // where the old files are, if that isn't the app's folder now.
-                                          // For the window only: a path never goes into a report
+    QString oldFolder;                    // where old files are, if any may still be there and that isn't the app's folder now: with
+                                          // that question, after a removal that isn't complete, and for information when someone
+                                          // installed the app again by hand. For the window only: a path never goes into a report
     bool restart = false;                 // the next restart changes files in its folder: restart, then repair if it's installed
+    bool forEveryone = false;             // after a removal: the app is still installed for everyone on this PC
 };
 
 inline constexpr quint32 kRestartNeeded = 3010;   // what we ask Inno Setup to answer (installArguments)

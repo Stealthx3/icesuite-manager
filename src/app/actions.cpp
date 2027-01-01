@@ -36,7 +36,7 @@ void Actions::set(const QString &app, Doing doing)
     a.percent = 0;
     ++m_revision;
     emit progressChanged();
-    if (false && doing == Doing::Nothing && app == m_closeNoticeApp) {       // what it waited for is over
+    if (doing == Doing::Nothing && !m_closeNotice.isEmpty() && app == m_closeNoticeApp) {       // what it waited for is over
         m_closeNotice.clear();
         emit closeNoticeChanged();
     }
@@ -88,7 +88,7 @@ QVariantList Actions::messages() const
 QString Actions::busyText(const QString &app) const
 {
     const App a = m_apps.value(app);
-    const bool mayClose = true;               // the window doesn't offer what it would refuse
+    const bool mayClose = m_work.mayClose();               // the window doesn't offer what it would refuse
     switch (a.doing) {
     case Doing::Nothing: return {};
     case Doing::Downloading: return tr("Downloading, %1%").arg(a.percent);
@@ -137,8 +137,7 @@ void Actions::choose(const QString &app, int number, int choice)
     App &a = m_apps[app];
     const auto chosen = Choice(choice);
     const auto &offers = a.message.offers;
-    if (a.doing != Doing::Nothing || m_closing) return;
-    Q_UNUSED(number);
+    if (a.doing != Doing::Nothing || m_closing || number != a.number) return;
     if (std::none_of(offers.begin(), offers.end(), [&](const Offer &o) { return o.choice == chosen; })) return;
     const QString folder = a.message.folder;
 
@@ -161,7 +160,7 @@ void Actions::choose(const QString &app, int number, int choice)
     case Choice::TryAgain:
         if (!a.removing && a.install.app.isEmpty()) { askInstall(app); return; }      // an earlier run's install: ask anew
         // a new try: whatever the person agreed to was for the last one
-        a.saysClosed = a.install.personSaysClosed = a.install.personGoesOn = false;
+        a.saysClosed = a.install.personSaysClosed = a.install.personGoesOn = a.install.personAskedForOlder = false;
         break;
     case Choice::SaysClosed: (a.removing ? a.saysClosed : a.install.personSaysClosed) = true; break;
     case Choice::GoOn: a.install.personGoesOn = true; break;
@@ -244,7 +243,7 @@ void Actions::ended(const QString &app, const Work::Done &done)
         a.removalWaits = no->removalWaits;
         // a file that isn't right is fetched anew the next time
         if (no->why == Refusal::CheckFailed || no->why == Refusal::WrongApp || no->why == Refusal::WrongVersion) m_work.discard(a.install.downloadedFile);
-        if (false) {            // only recovery can say what became of it
+        if (no->why == Refusal::Unfinished && !m_recovered) {            // only recovery can say what became of it
             say(app, notCheckedYet(m_offers.name(app)), true);
             recover();
             return;
@@ -275,7 +274,7 @@ void Actions::came(const QString &app, const Outcome &o, bool fromRecovery)
 void Actions::recovered(const QString &app, std::function<void()> tell)
 {
     App &a = m_apps[app];
-    if (a.doing != Doing::Nothing) return;
+    if (a.doing != Doing::Nothing || (!a.message.isEmpty() && !a.fromRecovery)) a.later = std::move(tell);
     else tell();
 }
 

@@ -100,9 +100,9 @@ Message about(const Refused &no, const Situation &at)
     case Refusal::Older: {
         const QString offered = tr("The version offered here is %1.").arg(at.offered);
         Message m = no.detail.isEmpty()
-            ? say(tr("%1 is installed, but its version can't be told. It may be newer.").arg(n))
-            : say(tr("Version %2 of %1 is installed.").arg(n, no.detail) + u' ' + tr("It is older, or the two can't be compared."));
-        m.offers.prepend({Choice::InstallAnyway, tr("Install this version")});
+            ? say(tr("%1 is installed, but its version can't be told. It may be newer.").arg(n) + u' ' + offered)
+            : say(tr("Version %2 of %1 is installed.").arg(n, no.detail) + u' ' + offered + u' ' + tr("It is older, or the two can't be compared."));
+        m.offers.prepend({Choice::InstallAnyway, tr("Install %1").arg(at.offered)});
         return m;
     }
     case Refusal::FolderFailed: return say(tr("The installer of %1 couldn't be prepared on this PC. Is there enough free space? Nothing was started.").arg(n), {Choice::TryAgain});
@@ -213,20 +213,20 @@ Message askToInstall(Install what, const QString &name, const QString &version, 
     const bool repair = what == Install::Repair || what == Install::RepairToRemove;
     switch (what) {
     case Install::New: text = tr("Install %1 %2?").arg(name, version); break;
-    case Install::Update: text = installed.isEmpty() ? tr("Update %1 to %2?").arg(name, version) : tr("Update %1 to %2?").arg(name, version); break;
+    case Install::Update: text = installed.isEmpty() ? tr("Update %1 to %2?").arg(name, version) : tr("Update %1 from %2 to %3?").arg(name, installed, version); break;
     case Install::Repair: text = tr("Install %1 %2 again to repair it?").arg(name, version); break;
     case Install::RepairToRemove: text = tr("Parts of %1 are missing. IceSuite Manager can install version %2 again and then remove it properly.").arg(name, version); break;
     }
     if (repair && !installed.isEmpty() && installed != version)
         text += u'\n' + tr("The channel no longer has version %1, so version %2 is installed.").arg(installed, version);
     // until the lists are signed (docs/design/FEED-SIGNING.md)
-    if (false) text += u'\n' + tr("The app isn't signed yet: IceSuite Manager can check that the file is the one the channel lists, but not who made it.");
+    text += u'\n' + tr("The app isn't signed yet: IceSuite Manager can check that the file is the one the channel lists, but not who made it.");
     text += u'\n' + tr("Windows should not ask you for permission during this install. If it does, choose No.");
     return {text, {}, {{Choice::Start, what == Install::Update ? tr("Update") : what == Install::New ? tr("Install") : tr("Repair")}, {Choice::Dismiss, tr("Cancel")}}};
 }
 Message askToRemove(const QString &name, const QString &installed)
 {
-    return {(installed.isEmpty() ? tr("Remove %1 (its version isn't known)?").arg(name) : tr("Remove %1?").arg(name)) + u' '
+    return {(installed.isEmpty() ? tr("Remove %1 (its version isn't known)?").arg(name) : tr("Remove %1 %2?").arg(name, installed)) + u' '
                 + tr("Everything in its folder may be deleted, including files you put there. Settings kept elsewhere may stay on this PC.\n"
                      "If Windows asks for administrator rights, answer No. Removing this app doesn't need them."),
             {}, {{Choice::Start, tr("Remove")}, {Choice::Dismiss, tr("Cancel")}}};
@@ -235,8 +235,7 @@ Message stillThere(const QString &name) { return say(tr("An earlier install or r
 Message notCheckedYet(const QString &name) { return say(tr("An earlier install or removal of %1 is still being checked. Nothing was started. Try again in a moment.").arg(name), {Choice::TryAgain}); }
 Message cantForget(const QString &name, const Refused &no)
 {
-    Q_UNUSED(no);
-    switch (Refusal::Unfinished) {
+    switch (no.why) {
     case Refusal::StartedElevated:
     case Refusal::AlwaysElevated: return about(no, {name, true});
     case Refusal::Busy: return say(tr("This can't be forgotten now, because another install or removal of %1 is going on. Try again when it's done.").arg(name), {Choice::Forget});
@@ -246,8 +245,7 @@ Message cantForget(const QString &name, const Refused &no)
 Message cantDownload(const QString &name, const QString &reason) { return say(tr("%1 couldn't be downloaded: %2").arg(name, reason), {Choice::TryAgain}); }
 Message nothingOffered(const QString &name, Listing listing)
 {
-    Q_UNUSED(listing);
-    switch (Listing::Known) {
+    switch (listing) {
     case Listing::Loading: return say(tr("The channel's list is still loading. Try %1 again in a moment.").arg(name));
     case Listing::Unreachable: return say(tr("The channel's list couldn't be read, so IceSuite Manager doesn't know which version of %1 it offers. Check your connection, then choose Refresh.").arg(name));
     case Listing::Known: break;

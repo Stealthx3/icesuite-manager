@@ -96,6 +96,7 @@ ApplicationWindow {
                                 required property var modelData
                                 objectName: "choice-" + message.modelData.app + "-" + modelData.choice
                                 text: modelData.label
+                                enabled: !settling.running
                                 onClicked: actions.choose(message.modelData.app, message.modelData.number, modelData.choice)
                             }
                         }

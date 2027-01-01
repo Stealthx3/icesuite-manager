@@ -204,9 +204,9 @@ std::variant<Outcome, Refused> runRemoval(System &system, PreparedRemoval &&remo
 
 std::optional<Refused> forgetRemoval(System &system, const QString &app)
 {
-    if (refusedForElevation(system)) return Refused{Refusal::Unfinished, {}};
+    if (auto no = refusedForElevation(system)) return no;
     const auto lock = system.lockApp(app);
-    if (!lock) return Refused{Refusal::Unfinished, {}};
+    if (!lock) return Refused{Refusal::Busy, {}};
     const StoredRecord stored = system.readRecord(app);
     if (stored.state != StoredRecord::Read) return Refused{Refusal::Unfinished, {}};
     const auto record = Record::fromBytes(stored.bytes);

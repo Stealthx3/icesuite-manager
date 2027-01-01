@@ -189,7 +189,7 @@ QVariant CatalogModel::data(const QModelIndex &index, int role) const
     case NoteRole:
         if (!feed) return tr("Loading…");
         if (rel < 0) return tr("No release this manager can install on this machine");
-        return {};
+        return QString();      // not {}: the window would keep the text from before
     }
     return {};
 }

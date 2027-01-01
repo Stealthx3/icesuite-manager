@@ -140,6 +140,8 @@ SignatureInfo VerifiedFile::signature() const
     return info;
 }
 
+ChainState VerifiedFile::chain(Scope, QString *) const { return ChainState::Good; }
+
 #else // not Windows: hashing works (for tests elsewhere), Authenticode doesn't, so nothing is ever accepted
 
 std::unique_ptr<VerifiedFile> VerifiedFile::open(const QString &path, QString *error)
@@ -175,6 +177,8 @@ SignatureInfo VerifiedFile::signature() const
     info.detail = QStringLiteral("Authenticode can only be checked on Windows");
     return info;
 }
+
+ChainState VerifiedFile::chain(Scope, QString *) const { return ChainState::NoAnswer; }
 
 #endif
 

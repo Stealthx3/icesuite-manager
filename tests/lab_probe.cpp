@@ -37,9 +37,9 @@ using namespace icesuite;
 namespace {
 
 const QStringList kRefusals{"AllUsers", "StartedElevated", "AlwaysElevated", "NotInstallable", "Busy", "Unfinished", "RemovalUnfinished", "AppIsBack", "RestartFirst",
-    "CantReadInstalled", "InstalledForAll", "AppIsOpen", "CantTellIfOpen", "Older", "FolderFailed", "CheckFailed", "WrongApp", "WrongVersion", "Changed",
+    "CantReadInstalled", "InstalledForAll", "AppIsOpen", "CantTellIfOpen", "Older", "FolderFailed", "CheckFailed", "SignatureWithdrawn", "CheckNotCompleted", "WrongApp", "WrongVersion", "Changed",
     "NeedsElevation", "NotStarted", "Closing", "ThisManager", "NotInstalled", "StrangeUninstaller", "UninstallerMissing", "UninstallerBusy", "FolderNotAllowed"};
-static_assert(int(Refusal::FolderNotAllowed) == 27);
+static_assert(int(Refusal::FolderNotAllowed) == 29);
 const QStringList kResults{"Installed", "InstalledRestartNeeded", "RestartFirst", "SeemsInstalled", "NotInstalled", "InstalledForAllUsers", "Failed", "CantCheck",
     "Interrupted", "Removed", "RemovedFilesLeft", "NotRemoved", "EntryLeft", "RemovalUnfinished", "InstalledAgain", "KeepOrRemove"};
 static_assert(int(Result::KeepOrRemove) == 15);

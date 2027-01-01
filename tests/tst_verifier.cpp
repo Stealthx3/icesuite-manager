@@ -3,14 +3,17 @@
 //
 // Real files are used throughout: this test program (unsigned, 64-bit), Windows' own 32-bit programs, and a file
 // with a valid signature by another publisher, which CI names in ICESUITE_TEST_SIGNED_FILE (Qt's Qt6Core.dll).
+#include "httpserver.h"
 #include "verifier.h"
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QtEndian>
 
 #ifdef Q_OS_WIN
@@ -326,6 +329,91 @@ private slots:
         Checked after;
         check(after, bytes, test);
         QVERIFY2(after.verdict.ok, qPrintable(after.verdict.reason));
+    }
+
+    // --- withdrawn certificates, with an authority of our own that exists only while this runs ---
+
+    void withdrawnCertificates()
+    {
+        NEEDS_WINDOWS;
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_TRUST") != u"1") QSKIP("changes this PC's certificate lists; CI only");
+        HttpServer srv;
+        QTemporaryDir dir;
+        const auto script = [&](const QStringList &more) {
+            QProcess p;
+            p.setProcessChannelMode(QProcess::MergedChannels);
+            p.start(QStringLiteral("pwsh"), QStringList{QStringLiteral("-NoProfile"), QStringLiteral("-File"), QStringLiteral(TESTS_DIR "/throwaway-signer.ps1"), QStringLiteral("-Out"), QDir::toNativeSeparators(dir.path())} + more);
+            if (!p.waitForFinished(120000)) return QStringLiteral("no end");
+            return p.exitCode() == 0 ? QString() : QString::fromLocal8Bit(p.readAll());
+        };
+        const auto undo = qScopeGuard([&] { (void)script({QStringLiteral("-Undo")}); });
+        const QString trouble = script({QStringLiteral("-Base"), QString::fromLatin1(srv.base()), QStringLiteral("-Program"), QDir::toNativeSeparators(QCoreApplication::applicationFilePath())});
+        QVERIFY2(trouble.isEmpty(), qPrintable(trouble));
+        const auto serve = [&](const QByteArray &name) {
+            const QByteArray list = readFile(dir.filePath(QString::fromLatin1(name) + QStringLiteral(".crl")));
+            srv.route('/' + name + ".crl", [list](const HttpRequest &r, QTcpSocket *s) { HttpServer::sendBody(r, s, list); });
+        };
+        for (const char *name : {"good", "held", "withdrawn", "stale", "issuer", "below", "user"}) serve(name);
+        srv.route("/silent.crl", [](const HttpRequest &, QTcpSocket *) {});              // takes the question and never answers
+        srv.route("/gone.crl", [](const HttpRequest &, QTcpSocket *s) { s->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); s->disconnectFromHost(); });
+
+        qint64 took = 0;
+        // The server answers on this thread, so the check waits on another. With the file's own signer as the pin.
+        const auto verdictOn = [&](const char *name, Scope scope = Scope::User) {
+            Verdict v;
+            const QString path = dir.filePath(QString::fromLatin1(name) + QStringLiteral(".exe"));
+            const std::unique_ptr<QThread> t(QThread::create([&] {
+                QString err;
+                const auto f = VerifiedFile::open(path, &err);
+                if (!f) { v.reason = err; return; }
+                Channel c = testChannel();
+                c.publisher = f->signature().subject;
+                QElapsedTimer clock;
+                clock.start();
+                v = verify(*f, installerFor(readFile(path)), release(true), c, scope);
+                took = clock.elapsed();
+            }));
+            t->start();
+            if (!QTest::qWaitFor([&] { return t->isFinished(); }, 90000)) qFatal("the check never ended");
+            qInfo("%s: %d, chain %d, %lld ms, %s", name, int(v.ok), int(v.chain), took, qPrintable(v.reason + v.signature.detail));
+            return v;
+        };
+#define IS(verdict, allowed, state) { const Verdict v = verdict; QVERIFY2(v.ok == allowed && v.chain == state, qPrintable(QStringLiteral("%1, chain %2: %3").arg(v.ok).arg(int(v.chain)).arg(v.reason))); }
+        IS(verdictOn("good"), true, ChainState::Good);
+        IS(verdictOn("good", Scope::Machine), true, ChainState::Good);
+
+        // an answer that Windows holds and that is in date is as good
+        IS(verdictOn("held"), true, ChainState::Good);
+        srv.route("/held.crl", [](const HttpRequest &, QTcpSocket *s) { s->abort(); });
+        IS(verdictOn("held"), true, ChainState::Good);
+
+        IS(verdictOn("withdrawn"), false, ChainState::Withdrawn);
+        IS(verdictOn("withdrawn", Scope::Machine), false, ChainState::Withdrawn);
+        IS(verdictOn("below"), false, ChainState::Withdrawn);          // the one above it was withdrawn
+
+        IS(verdictOn("gone"), false, ChainState::NoAnswer);
+        IS(verdictOn("stale"), false, ChainState::NoAnswer);           // an answer that is out of date is none
+        IS(verdictOn("no-address"), false, ChainState::NoAnswer);      // there is nobody to ask
+        IS(verdictOn("silent"), false, ChainState::NoAnswer);
+        QVERIFY2(took < 13000, qPrintable(QString::number(took)));
+
+        IS(verdictOn("user"), true, ChainState::Good);                 // this user trusts it
+        IS(verdictOn("user", Scope::Machine), false, ChainState::Untrusted);
+
+        serve("gone");                                                 // how soon "Try again" helps: measured, not promised
+        (void)verdictOn("gone");
+    }
+
+    void nobodyIsAskedAboutAFileThatIsRefusedAnyway()
+    {
+        NEEDS_SIGNED_FILE;
+        Checked c;
+        check(c, readFile(signedFile()), testChannel());
+        QVERIFY(!c.verdict.ok);
+        QVERIFY(c.verdict.chain == ChainState::NotAsked);
+        Checked none;
+        check(none, unsignedProgram(), testChannel());
+        QVERIFY(none.verdict.ok && none.verdict.chain == ChainState::NotAsked);
     }
 
     // --- what holding the file means ---

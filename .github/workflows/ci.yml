@@ -63,6 +63,36 @@ jobs:
           if ($code) { throw "tests failed" }
           $skipped = Select-String -Path build\test-results\*.txt -Pattern "^SKIP"
           if ($skipped) { throw "tests were skipped: $($skipped.Line -join '; ')" }
+      - name: TEMPORARY - one rule taken out at a time, its tests must fail
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:QT_ROOT\bin;$env:PATH"
+          $env:ICESUITE_TEST_MAY_CHANGE_SYSTEM = "1"
+          $exe = (Get-ChildItem build -Recurse -Filter tst_runner.exe | Select-Object -First 1).FullName
+          $rules = [ordered]@{
+            1 = "the forbidden-folder call", @("anotherAppInTheFolderRefusesTheRemoval")
+            2 = "the .dat check", @("removalResults:stops after the entry")
+            3 = "closing our handles before the start", @("removalResults")
+            4 = "the comparison before the start", @("somethingChangedBeforeTheStart")
+            5 = "waiting for the second program", @("aRealRemovalIsStopped:the first program ends, the second goes on")
+            6 = "an empty .dat counts as gone", @("whatIsLeftOnTheDisk")
+            7 = "putting the record back", @("oneThatStoppedHalfwayIsFinished", "anUnfinishedRemovalSurvivesAFailedSave:when finishing it is given up")
+          }
+          $wrong = 0
+          foreach ($n in $rules.Keys) {
+            foreach ($test in $rules[[object]$n][1]) {
+              foreach ($take in 0, $n) {
+                $env:TAKE_OUT = "$take"
+                $text = & $exe $test 2>&1 | Out-String
+                $code = $LASTEXITCODE
+                $ok = if ($take) { $code -ne 0 -and $text -match "(?m)^FAIL!" } else { $code -eq 0 }
+                if (-not $ok) { $wrong++ }
+                Write-Output "RULE $n ($($rules[[object]$n][0])) $(if ($take) { 'taken out' } else { 'in place' }): $test -> $(if ($code) { 'red' } else { 'green' })$(if (-not $ok) { ' UNEXPECTED' })"
+                if ($take) { ($text -split "\r?\n") -match "^FAIL!|^ +(Actual|Expected)|^Totals" }
+              }
+            }
+          }
+          if ($wrong) { throw "$wrong unexpected" }
       - name: Deploy
         shell: pwsh
         run: |

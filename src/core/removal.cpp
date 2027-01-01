@@ -9,6 +9,9 @@
 namespace icesuite {
 
 namespace {
+// TEMPORARY, undone by the next commit: takes out one rule, to see its test fail
+bool out(int rule) { return qEnvironmentVariableIntValue("TAKE_OUT") == rule; }
+
 
 const QString kThisManager = QStringLiteral("icesuite-manager");
 
@@ -82,7 +85,7 @@ std::variant<Checked, Refused> check(System &system, const QString &app, bool pe
         || !isUninstallerPath(c.uninstaller) || QFileInfo(c.uninstaller).fileName().compare(name, Qt::CaseInsensitive) != 0
         || realDat.compare(c.uninstaller.chopped(4) + QStringLiteral(".dat"), Qt::CaseInsensitive) != 0)
         return Refused{Refusal::FolderNotAllowed, QStringLiteral("the uninstaller isn't directly in the app's folder, or there is a link")};
-    if (const QString why = system.folderNotAllowed(folderOf(c.uninstaller), app); !why.isEmpty()) return Refused{Refusal::FolderNotAllowed, why};
+    if (const QString why = system.folderNotAllowed(folderOf(c.uninstaller), app); !out(1) && !why.isEmpty()) return Refused{Refusal::FolderNotAllowed, why};
     bool readable = false;
     if (missesItsTexts(c.uninstaller, &readable) || !readable) return Refused{Refusal::UninstallerMissing, {}};
 
@@ -94,7 +97,7 @@ std::variant<Checked, Refused> check(System &system, const QString &app, bool pe
 // and recover() comes to the same answer; without any, nobody would know where the files are.
 void putBack(System &system, const QString &app, const QByteArray &earlier)
 {
-    if (earlier.isEmpty()) system.removeRecord(app);
+    if (earlier.isEmpty() || out(7)) system.removeRecord(app);
     else system.saveRecord(app, earlier);
 }
 
@@ -107,7 +110,7 @@ Result judgeRemoval(const Inventory &before, const Inventory &after, const Remai
         if (!before.entries.contains(a)) return Result::InstalledAgain;
     if (!after.entries.isEmpty()) return left.exe && left.dat ? Result::NotRemoved : Result::EntryLeft;
     // Inno Setup takes the entry away first, so that it is gone proves nothing yet
-    if (left.dat) return Result::RemovalUnfinished;
+    if (left.dat && !out(2)) return Result::RemovalUnfinished;
     return left.folder ? Result::RemovedFilesLeft : Result::Removed;
 }
 
@@ -138,7 +141,7 @@ std::variant<Outcome, Refused> runRemoval(System &system, PreparedRemoval &&remo
     auto checked = check(system, p.m_app, p.m_personSaysClosed);
     if (auto *no = std::get_if<Refused>(&checked)) return *no;
     Checked &c = std::get<Checked>(checked);
-    if (c.before.entries != p.m_before.entries || c.uninstaller != p.m_uninstaller || c.finishes != p.m_finishes) return Refused{Refusal::Changed, {}};
+    if (!out(4)) if (c.before.entries != p.m_before.entries || c.uninstaller != p.m_uninstaller || c.finishes != p.m_finishes) return Refused{Refusal::Changed, {}};
 
     QString error;
     auto folder = system.makeRunFolder(&error);
@@ -171,8 +174,10 @@ std::variant<Outcome, Refused> runRemoval(System &system, PreparedRemoval &&remo
         putBack(system, p.m_app, c.earlier);
         return endAndRefuse(Refusal::Closing, {});
     }
+    if (!out(3)) {
     c.exe.reset();                                         // it deletes both itself
     c.dat.reset();
+    }
     if (!process.letGo()) {
         putBack(system, p.m_app, c.earlier);
         return endAndRefuse(Refusal::NotStarted, QStringLiteral("it couldn't be started after the checks"));
@@ -201,7 +206,7 @@ bool forgetRemoval(System &system, const QString &app)
 Watch watchRemoval(System &system, InstallerProcess *process, const QString &app, const Record &record)
 {
     const QString runFolder = record.folder.isEmpty() ? QString() : system.runFolderPath(record.folder), uninstaller = record.uninstaller;
-    return Watch(process, [&system, runFolder, uninstaller] { return system.openUninstallers(uninstaller, runFolder); },
+    return Watch(process, [&system, runFolder, uninstaller] { return out(5) ? OpenPrograms{} : system.openUninstallers(uninstaller, runFolder); },
                  [&system, app, uninstaller] {
                      const Remains left = system.remains(uninstaller);
                      const Inventory now = system.installed(app);

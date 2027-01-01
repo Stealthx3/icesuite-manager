@@ -21,7 +21,27 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <wincrypt.h>
 #  define NEEDS_WINDOWS
+// An authority in this user's own list, written straight into the registry as any program of the user could: Windows asks nobody.
+struct UserRoot {
+    const wchar_t *place;
+    HKEY key = nullptr;
+    HCERTSTORE store = nullptr;
+    PCCERT_CONTEXT cert = nullptr;
+    UserRoot(const wchar_t *where, const QByteArray &der) : place(where)
+    {
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, place, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr) != ERROR_SUCCESS) return;
+        store = CertOpenStore(CERT_STORE_PROV_REG, 0, 0, 0, key);
+        if (store) CertAddEncodedCertificateToStore(store, X509_ASN_ENCODING, reinterpret_cast<const BYTE *>(der.constData()), DWORD(der.size()), CERT_STORE_ADD_ALWAYS, &cert);
+    }
+    ~UserRoot()
+    {
+        if (cert) CertDeleteCertificateFromStore(cert);
+        if (store) CertCloseStore(store, 0);
+        if (key) RegCloseKey(key);
+    }
+};
 #else
 #  define NEEDS_WINDOWS QSKIP("Windows behaviour")
 #endif
@@ -397,8 +417,21 @@ private slots:
         IS(verdictOn("silent"), false, ChainState::NoAnswer);
         QVERIFY2(took < 13000, qPrintable(QString::number(took)));
 
-        IS(verdictOn("user"), true, ChainState::Good);                 // this user trusts it
-        IS(verdictOn("user", Scope::Machine), false, ChainState::Untrusted);
+        QVERIFY(!verdictOn("user").ok);                                 // nobody trusts it yet
+#ifdef Q_OS_WIN
+        bool trusted = false;
+        for (const wchar_t *place : {L"Software\\Microsoft\\SystemCertificates\\Root", L"Software\\Policies\\Microsoft\\SystemCertificates\\Root"}) {
+            const UserRoot root(place, readFile(dir.filePath(QStringLiteral("user-root.cer"))));
+            QVERIFY(root.cert);
+            trusted = QTest::qWaitFor([&] { return verdictOn("user").ok; }, 3000);
+            qInfo("%ls: %s", place, trusted ? "trusted" : "not trusted");
+            if (!trusted) continue;
+            IS(verdictOn("user"), true, ChainState::Good);
+            IS(verdictOn("user", Scope::Machine), false, ChainState::Untrusted);
+            break;
+        }
+        QVERIFY(trusted);
+#endif
 
         serve("gone");                                                 // how soon "Try again" helps: measured, not promised
         (void)verdictOn("gone");

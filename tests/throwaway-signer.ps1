@@ -6,7 +6,6 @@ $ErrorActionPreference = "Stop"
 $x509 = "System.Security.Cryptography.X509Certificates"
 $sha = [System.Security.Cryptography.HashAlgorithmName]::SHA256
 $padding = [System.Security.Cryptography.RSASignaturePadding]::Pkcs1
-$userRoots = "HKCU:\Software\Microsoft\SystemCertificates\Root\Certificates"
 
 function InStore([string]$name, [string]$verb, $cert) {
     $s = New-Object "$x509.X509Store" $name, LocalMachine
@@ -15,10 +14,6 @@ function InStore([string]$name, [string]$verb, $cert) {
 if ($Undo) {
     foreach ($file in Get-ChildItem "$Out\*.root.cer") { InStore Root Remove (New-Object "$x509.X509Certificate2" $file.FullName) }
     if (Test-Path "$Out\issuer.cer") { InStore CA Remove (New-Object "$x509.X509Certificate2" "$Out\issuer.cer") }
-    if (Test-Path "$Out\user-root.cer") {
-        $key = "$userRoots\$((New-Object "$x509.X509Certificate2" "$Out\user-root.cer").Thumbprint)"
-        if (Test-Path $key) { Remove-Item $key -Recurse }
-    }
     exit 0
 }
 
@@ -76,12 +71,9 @@ WriteList "issuer.crl" $root $issuer $tomorrow
 $signer = NewCert "below" $issuer $false "$Base/below.crl"
 WriteList "below.crl" $issuer $null $tomorrow
 Sign "below" $signer
-# an authority that only this user trusts, put there as a program of this user could: without a question from Windows
+# an authority that this PC doesn't trust; the test makes this user trust it
 $own = NewCert "user root" $null $true
 [IO.File]::WriteAllBytes("$Out\user-root.cer", $own.Export("Cert"))
-$public = New-Object "$x509.X509Certificate2" "$Out\user-root.cer"
-New-Item "$userRoots\$($public.Thumbprint)" -Force | Out-Null
-Set-ItemProperty "$userRoots\$($public.Thumbprint)" Blob ([byte[]]$public.Export("SerializedCert")) -Type Binary
 $signer = NewCert "user" $own $false "$Base/user.crl"
 WriteList "user.crl" $own $null $tomorrow
 Sign "user" $signer

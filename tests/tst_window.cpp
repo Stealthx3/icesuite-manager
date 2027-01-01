@@ -115,6 +115,7 @@ struct Shown {
         work.installs = [this](const InstallRequest &r, const std::function<void()> &) -> Work::Done { entry.set(r.release.version); return Outcome{Result::Installed, r.app, r.release.version, 0}; };
         work.removes = [this](const RemovalRequest &r, const std::function<void()> &) -> Work::Done { entry.list.remove(uninstallKeyFor(r.app)); entry.list.sync(); return Outcome{Result::Removed, r.app, {}, 0, Record::Kind::Removal}; };
         client.setChannelRoot(sourceFromText(channel));
+        catalog.keepRowsOf([this](const QString &app) { return !actions.busyText(app).isEmpty(); });
         QObject::connect(&actions, &Actions::installedChanged, &catalog, &CatalogModel::lookAgain);
         QObject::connect(&engine, &QQmlEngine::warnings, &engine, [this](const QList<QQmlError> &all) { for (const QQmlError &e : all) warnings << e.toString(); });
         engine.rootContext()->setContextProperty(QStringLiteral("actions"), &actions);
@@ -496,6 +497,72 @@ private slots:
         QTRY_VERIFY(!w.catalog.busy() && !w.button(QStringLiteral("oldNotice")));
     }
 
+    void aClockThatIsPutBackMakesNoListYounger()
+    {
+        qint64 wall = 0, steady = 1000;
+        Shown w;
+        w.client.setClock([&wall] { return QDateTime::currentDateTime().addSecs(wall); }, [&steady] { return steady; });
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        QVERIFY(!w.client.isOld());
+        wall = 30 * 60;                                  // five hours on, and then put back to half an hour after the list came
+        steady += 5 * 60 * 60 * 1000;
+        QVERIFY(w.client.isOld());
+        QVERIFY(w.refresh());
+        QVERIFY(!w.client.isOld());
+    }
+
+    void anOldListIsNotAskedForAtEveryChangeOfWindows()
+    {
+        OwnChannel channel;
+        QVERIFY(channel.ok);
+        qint64 later = 0;
+        Shown w;
+        w.client.setClock([&later] { return QDateTime::currentDateTime().addSecs(later); });
+        QVERIFY2(w.open(channel.dir.path()), qPrintable(w.warnings.join(u'\n')));
+        QVERIFY(channel.goOffline() && w.refresh() && w.client.isOld());
+        later = 4 * 60;
+        w.catalog.opened();
+        QVERIFY(!w.catalog.busy());
+        later = 5 * 60 + 1;
+        w.catalog.opened();
+        QVERIFY(w.catalog.busy());
+        QTRY_VERIFY(!w.catalog.busy());
+    }
+
+    void lookingAgainNeedsNoRow()
+    {
+        OwnChannel channel;
+        QVERIFY(channel.ok && channel.keep({QStringLiteral("icesuite-hello-compose")}));
+        Shown w;
+        QVERIFY2(w.open(channel.dir.path()), qPrintable(w.warnings.join(u'\n')));
+        w.entry.set(QStringLiteral("0.1.1"));
+        w.catalog.lookAgain(kApp);
+        QCOMPARE(w.catalog.installed(kApp).entries.size(), 1);
+    }
+
+    // The uninstaller takes the entry away first, and goes on.
+    void anAppKeepsItsRowWhileItIsRemoved()
+    {
+        OwnChannel channel;
+        QVERIFY(channel.ok && channel.keep({QStringLiteral("icesuite-hello-compose")}));
+        Shown w;
+        w.entry.set(QStringLiteral("0.1.1"));
+        QVERIFY2(w.open(channel.dir.path()), qPrintable(w.warnings.join(u'\n')));
+        w.work.removes = [&w](const RemovalRequest &r, const std::function<void()> &) -> Work::Done { w.waitForGo(); return Outcome{Result::Removed, r.app, {}, 0, Record::Kind::Removal}; };
+        w.actions.askRemove(kApp);
+        w.actions.choose(kApp, w.actions.number(kApp), int(Choice::Start));
+        QTRY_VERIFY(w.work.calls().contains(QStringLiteral("remove ") + kApp));
+        w.entry.list.remove(uninstallKeyFor(kApp));
+        w.entry.list.sync();
+        QVERIFY(w.refresh());
+        QVERIFY(w.button(QStringLiteral("row-") + kApp));
+        QCOMPARE(w.catalog.rowCount(), 2);
+        w.go = true;
+        QTRY_VERIFY(w.actions.busyText(kApp).isEmpty());
+        QVERIFY(w.refresh());
+        QCOMPARE(w.catalog.rowCount(), 1);
+    }
+
     // The network needs a moment after the PC wakes up, so it is the next look that refreshes.
     void theWindowRefreshesAnOldListAfterThePcWasAsleep()
     {
@@ -548,6 +615,9 @@ private slots:
         QVERIFY(has("icesuite-hello-compose ", " installable") || has("icesuite-hello-compose ", " listed"));
         QVERIFY2(!has("icesuite-hello-qt ", " listed") && has("icesuite-hello-qt ", "not on the channel"), lines.join('\n').constData());
         QVERIFY(has("installed: icesuite-hello-qt 0.1.1", ""));
+        w.entry.set(QStringLiteral("1.0\r\nproblem: made up"));
+        w.catalog.lookAgain(kApp);
+        QVERIFY2(!w.catalog.asText().contains("\nproblem: made up"), w.catalog.asText().constData());
     }
 
     void aRefreshThatChangesTheAppsKeepsTheKeyboard()

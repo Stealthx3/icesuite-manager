@@ -54,6 +54,7 @@ int main(int argc, char *argv[])
                            [&catalog](const QString &app) { return catalog.installed(app); },
                            [&catalog](const QString &app) { return catalog.listing(app); },
                            [&] { return catalog.listAge(); }});
+    catalog.keepRowsOf([&actions](const QString &app) { return !actions.busyText(app).isEmpty(); });
     QObject::connect(&actions, &Actions::installedChanged, &catalog, &CatalogModel::lookAgain);
 
     QQmlApplicationEngine engine;

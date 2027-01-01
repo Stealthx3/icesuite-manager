@@ -36,7 +36,8 @@ public:
 
     QDateTime loadedAt() const { return m_loadedAt; }      // when the list arrived, by this PC's clock
 
-    void setClock(std::function<QDateTime()> clock) { m_clock = std::move(clock); }       // for tests
+    // For tests: the PC's clock, and one that nobody can set, in milliseconds, which goes on while the PC sleeps.
+    void setClock(std::function<QDateTime()> clock, std::function<qint64()> steady = {}) { m_clock = std::move(clock); if (steady) m_steady = std::move(steady); }
     QDateTime now() const { return m_clock(); }
 
     const ChannelIndex &index() const { return m_index; }
@@ -65,6 +66,7 @@ private:
     int m_pending = 0;
     bool m_old = false;
     QDateTime m_loadedAt;
+    std::function<qint64()> m_steady;
     std::function<QDateTime()> m_clock = [] { return QDateTime::currentDateTime(); };
     quint64 m_generation = 0;                // replies from an older refresh are ignored
 };

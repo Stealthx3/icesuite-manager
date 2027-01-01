@@ -10,6 +10,8 @@
 #include <QDateTime>
 #include <QTimer>
 
+#include <functional>
+
 class CatalogModel : public QAbstractListModel
 {
     Q_OBJECT
@@ -42,6 +44,8 @@ public:
     Q_INVOKABLE void opened();                   // the window came to the front: an old list is refreshed
     void tick();                                 // once a minute: notices an old list, and that the PC was asleep
     icesuite::Inventory installed(const QString &app) const { return m_installed.value(app); }
+    // An app that `isBusy` keeps its row, whatever a refresh finds.
+    void keepRowsOf(std::function<bool(const QString &app)> isBusy) { m_isBusy = std::move(isBusy); }
     void lookAgain(const QString &app);          // what is installed of this one
     QString nameOf(const QString &app) const;    // the id when the channel doesn't know it
     Listing listing(const QString &app) const;
@@ -69,6 +73,7 @@ private:
     QDateTime m_lastTry, m_lastTick;
     // The apps' ids, as the window has them: the channel's, then those that Windows lists for this user and the channel doesn't.
     QStringList m_rows;
+    std::function<bool(const QString &)> m_isBusy = [](const QString &) { return false; };
     QHash<QString, QString> m_names;                   // as Windows lists them
     QHash<QString, icesuite::Inventory> m_installed;   // read again with every refresh
 };

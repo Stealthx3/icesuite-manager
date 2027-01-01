@@ -103,6 +103,9 @@ private slots:
         QCOMPARE(oneLine(QString(200, u'x'), 10), QString(9, u'x') + QChar(0x2026));
         QCOMPARE(oneLine(QString(8, u'x') + QStringLiteral("\U0001F600") + QStringLiteral("yyy"), 10), QString(8, u'x') + QChar(0x2026));      // no half character
         QCOMPARE(oneLine(QStringLiteral("\n\u202e"), 10), QString());
+        for (const char16_t c : {u'\u3164', u'\u2800', u'\u115f', u'\u1160', u'\uffa0', u'\u00a0', u'\u034f', u'\ufe0f'})
+            QCOMPARE(oneLine(QString(3, QChar(c)) + u' ' + QChar(c), 10), QString());                     // nobody would see a name
+        QCOMPARE(oneLine(QStringLiteral("a\u3164b"), 10), QStringLiteral("a\u3164b"));
     }
 
 #ifdef Q_OS_WIN

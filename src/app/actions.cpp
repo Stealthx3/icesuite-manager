@@ -143,6 +143,7 @@ void Actions::choose(const QString &app, int choice)
         a.saysClosed = false;
         break;
     case Choice::TryAgain:
+        if (!a.removing && a.install.app.isEmpty()) { askInstall(app); return; }      // an earlier run's install: ask anew
         // a new try: the person says again that it is closed, and that it may go on
         a.saysClosed = a.install.personSaysClosed = a.install.personGoesOn = false;
         break;
@@ -255,7 +256,7 @@ void Actions::recover()
             post([this, app, f] { if (m_apps[app].doing == Doing::Nothing) f(); });
         };
         RecoveryNews news;
-        news.settled = [this, tell](const Outcome &o) { tell(o.app, [this, o] { emit installedChanged(o.app); came(o.app, o); }); };
+        news.settled = [this, tell](const Outcome &o) { tell(o.app, [this, o] { m_apps[o.app].install = {}; emit installedChanged(o.app); came(o.app, o); }); };
         news.unresolved = [this, tell](const Unresolved &u) { tell(u.app, [this, u] { say(u.app, about(u, m_offers.name(u.app))); }); };
         news.stillRunning = [this, tell](const QString &app) { tell(app, [this, app] { say(app, stillThere(m_offers.name(app))); }); };
         m_work.recover(news);

@@ -22,7 +22,7 @@ struct Record {
 
     // A removal only:
     QString uninstaller;             // its real path. The .dat and the app's folder follow from it
-    bool repaired = false;           // unfinished, and we installed the app again since: one more question is due
+    bool repaired = false;           // unfinished, and an install of ours ran since, whatever its result: if the app is there, one more question is due
     bool unfinished = false;         // it stopped after Windows' entry was gone: finish it, or repair the app
 
     // A repair's install only: the unfinished removal it repairs, as it was. It is put back whatever becomes of the repair,

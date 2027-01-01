@@ -90,6 +90,7 @@ private:
     Inventory m_before;
     bool m_personSaysClosed = false;
     QByteArray m_unfinishedRemoval;           // the record of the removal this repairs
+    QString m_oldFolder;                      // of a removal that installing it again by hand has answered: for the outcome
     std::unique_ptr<Hold> m_lock;
     RunFolder m_folder;
     std::unique_ptr<VerifiedFile> m_file;
@@ -111,7 +112,7 @@ enum class Result {
     NotRemoved,              // not completely: its entry and uninstaller are still there: offer to try again
     EntryLeft,               // Windows still lists it, but its uninstaller is gone: offer a repair, then removing it
     RemovalUnfinished,       // stopped halfway: offer to finish it, or a repair
-    InstalledAgain,          // someone installed it meanwhile: nothing to say about the removal
+    InstalledAgain,          // someone installed it for this user meanwhile: nothing to say about the removal
     KeepOrRemove,            // it stopped halfway, and we repaired the app: ask which, for the last time; no answer means keep
 };
 struct Outcome {
@@ -122,7 +123,8 @@ struct Outcome {
     Record::Kind kind = Record::Kind::Install;
     bool removalWaits = false;            // a removal that stopped halfway is still on record. When an install has this and the app
                                           // is there: ask now whether to remove or keep it (prepareRemoval, forgetRemoval)
-    QString oldFolder;                    // with that question: where the old files are, if that isn't the app's folder now.
+    QString oldFolder;                    // with that question, or for information when someone installed the app again by hand:
+                                          // where the old files are, if that isn't the app's folder now.
                                           // For the window only: a path never goes into a report
     bool restart = false;                 // the next restart changes files in its folder: restart, then repair if it's installed
 };

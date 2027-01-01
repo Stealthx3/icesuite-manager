@@ -13,7 +13,7 @@ guest_script='C:\icesuite-manager-lab\guest.ps1'
 all=(normal others elevate signout restart power drive)
 
 [[ $# -ge 2 && ( -f $1 || $1 == --clean-up && $# == 2 ) ]] || { sed -n '4,8p' "$0" >&2; exit 2; }
-only_clean=''; if [[ $1 == --clean-up ]]; then only_clean=1; kit=lab-kit.zip; else kit=$(realpath "$1"); fi
+only_clean=''; if [[ $1 == --clean-up ]]; then only_clean=1; kit="lab-kit.zip"; else kit=$(realpath "$1"); fi
 results=$(realpath -m "$2"); shift 2
 parts=("$@"); [[ ${#parts[@]} -gt 0 ]] || parts=("${all[@]}")
 for p in "${parts[@]}"; do [[ " ${all[*]} planned " == *" $p "* ]] || { echo "no such part: $p" >&2; exit 2; }; done

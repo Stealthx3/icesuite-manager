@@ -191,7 +191,7 @@ switch ($Part) {
   'quiet' {
     # Before a power cut: Windows isn't installing anything and doesn't wait for a restart. A cut then could break Windows itself.
     $what = ''
-    foreach ($i in 1..60) {
+    foreach ($i in 1..$(if ($Case -eq 'once') { 1 } else { 60 })) {       # once: CI only wants to see that it can be asked
       $what = @(
         if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { 'parts of Windows wait for a restart' }
         if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { 'an update waits for a restart' }
@@ -199,7 +199,7 @@ switch ($Part) {
         if ((New-Object -ComObject Microsoft.Update.Session).CreateUpdateInstaller().IsBusy) { 'Windows Update is installing' }
       ) -join ', '
       if (-not $what -or $what -match 'restart') { break }                  # a restart doesn't come by waiting
-      Start-Sleep 10
+      if ($Case -ne 'once') { Start-Sleep 10 }
     }
     if ($what) { Say "REFUSED, no power cut: $what"; exit 1 }
     Say 'Windows is quiet'

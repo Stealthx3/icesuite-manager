@@ -84,7 +84,7 @@ jobs:
           function Part { powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 @args; if ($LASTEXITCODE) { throw "$args failed" } }
           Part -Part setup -Kit (Resolve-Path lab-kit.zip).Path
           # a real standard account: the one place on this runner where the manager isn't an administrator
-          try { Part -Part flush; Part -Part after-cuts; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 -Part quiet; Part -Part normal -Who standard } finally { Part -Part cleanup -Kit "$env:RUNNER_TEMP\compared" }
+          try { Part -Part flush; Part -Part after-cuts; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 -Part quiet -Case once; Part -Part normal -Who standard } finally { Part -Part cleanup -Kit "$env:RUNNER_TEMP\compared" }
           # the comparison at the end must see what it is there for: one thing of each kind is left behind on purpose
           Part -Part setup -Kit (Resolve-Path lab-kit.zip).Path
           $version = "HKCU:\Software\Microsoft\Windows\CurrentVersion"
@@ -151,4 +151,5 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: shellcheck scripts/*.sh tests/lab-visit/*.sh
-      - run: bash tests/lab-visit/test.sh
+      - if: ${{ !cancelled() }}
+        run: bash tests/lab-visit/test.sh

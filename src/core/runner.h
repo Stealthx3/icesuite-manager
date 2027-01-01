@@ -1,10 +1,11 @@
 #pragma once
 // Installs one app for one user (docs/design/RUNNER.md). prepare() checks everything and starts nothing. run() takes only
 // what prepare() made, so nothing can be started that wasn't checked, or for another scope than it was checked for.
-// recover() looks at the next start for installs that a crash or a power cut interrupted.
+// recover() looks at the next start for installs and removals that a crash or a power cut interrupted. Removing: removal.h.
 //
 // All three wait for Windows, the disk or an installer: call them on a worker thread, never on the window's.
 
+#include "record.h"
 #include "system.h"
 
 #include <functional>
@@ -20,7 +21,9 @@ enum class Refusal {
     AlwaysElevated,      // everything runs as administrator here: install by hand
     NotInstallable,      // the feed doesn't say how, or says something it may not
     Busy,                // another install of this app is going on
-    Unfinished,          // an earlier one was interrupted: recover() first
+    Unfinished,          // an earlier install or removal was interrupted: recover() first
+    RemovalUnfinished,   // a removal stopped halfway: finish it (removal.h), or repair the app (personWantsRepair)
+    RestartFirst,        // the next restart deletes or replaces files in the app's folder: ask (personGoesOn)
     CantReadInstalled,   // Windows' list of installed apps couldn't be read
     InstalledForAll,     // it is there for all users already
     AppIsOpen,           // detail: which programs
@@ -34,6 +37,13 @@ enum class Refusal {
     NeedsElevation,      // Windows wants administrator rights before it even starts
     NotStarted,
     Closing,             // the window is closing (System::stopWaiting): nothing was started
+    // Removing only. The way out is a repair or Windows' own list (docs/design/UNINSTALL.md, section 2):
+    ThisManager,         // the manager can't remove itself: Windows' list
+    NotInstalled,
+    StrangeUninstaller,  // the entry's command isn't exactly one Inno Setup uninstaller: repair, or Windows' list
+    UninstallerMissing,  // or something it can't run without: repair
+    UninstallerBusy,     // another program holds it open: try again
+    FolderNotAllowed,    // detail: why: Windows' list
 };
 struct Refused {
     Refusal why;
@@ -50,6 +60,8 @@ struct InstallRequest {
     Scope scope = Scope::User;
     bool personAskedForOlder = false;
     bool personSaysClosed = false;     // asked after Refusal::CantTellIfOpen; doesn't help against an app that is seen open
+    bool personWantsRepair = false;    // asked after Refusal::RemovalUnfinished
+    bool personGoesOn = false;         // asked after Refusal::RestartFirst
 };
 
 class PreparedInstall
@@ -76,6 +88,7 @@ private:
     QStringList m_arguments;
     Inventory m_before;
     bool m_personSaysClosed = false;
+    QByteArray m_unfinishedRemoval;           // the record of the removal this repairs
     std::unique_ptr<Hold> m_lock;
     RunFolder m_folder;
     std::unique_ptr<VerifiedFile> m_file;
@@ -91,12 +104,23 @@ enum class Result {
     Failed,                  // the installer says so, with its exit code
     CantCheck,               // the result can't be told: an unreadable list or record, or it can't be seen to have ended
     Interrupted,             // after a crash: not there as expected; offer to install again
+    // Removing:
+    Removed,
+    RemovedFilesLeft,        // removed; the app's folder is still there, whoever the files in it belong to
+    NotRemoved,              // everything needed is still there: offer to try again
+    EntryLeft,               // Windows still lists it, but its uninstaller is gone: offer a repair, then removing it
+    RemovalUnfinished,       // stopped halfway: offer to finish it, or a repair
+    InstalledAgain,          // someone installed it meanwhile: nothing to say about the removal
+    KeepOrRemove,            // it stopped halfway earlier, and the app is there again: ask which (forgetRemoval, prepareRemoval)
 };
 struct Outcome {
     Result result;
     QString app;
     QString version;
-    std::optional<quint32> exitCode;
+    std::optional<quint32> exitCode;      // of a removal only a detail: it decides nothing
+    Record::Kind kind = Record::Kind::Install;
+    bool removalWaits = false;            // a removal that stopped halfway is still to be finished, repaired or forgotten
+    bool restart = false;                 // the next restart changes files in its folder: restart, then repair if it's installed
 };
 
 inline constexpr quint32 kRestartNeeded = 3010;   // what we ask Inno Setup to answer (installArguments)
@@ -113,7 +137,7 @@ std::variant<Outcome, Refused> run(System &system, PreparedInstall &&install, co
 struct Unresolved {
     enum Why {
         RecordClosed,        // the record can't be opened: restart the PC
-        MayStillRun,         // Windows can't say whether its installer still runs: restart the PC
+        MayStillRun,         // Windows can't say whether its installer or uninstaller still runs: restart the PC
         NewerManager,        // a newer manager wrote the record: update IceSuite Manager; a restart doesn't help
     };
     QString app;
@@ -125,6 +149,7 @@ struct Recovery {
 };
 // Told about each app as soon as it is known, because recover() itself may not return for hours. Called on the thread that
 // runs recover(), never on the window's. By then the app is unlocked and cleaned up, so a repair can start at once.
+// Each call must return quickly: a repair run inside one would hold up every other app.
 struct RecoveryNews {
     std::function<void(const Outcome &)> settled;
     std::function<void(const Unresolved &)> unresolved;
@@ -133,5 +158,9 @@ struct RecoveryNews {
 // Ends only when every installer it waits for has ended, which may be never: on a worker thread. Finished ones come first; one
 // that hangs holds up no other.
 Recovery recover(System &system, const RecoveryNews &news = {});
+
+// Shared with removal.cpp:
+std::optional<Refused> refusedForElevation(const System &system);
+std::optional<Refused> refusedIfOpen(const System &system, const QString &folder, bool personSaysClosed);
 
 } // namespace icesuite

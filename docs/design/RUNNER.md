@@ -59,10 +59,13 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
    If it is open, ask the person to close it. If Windows can't say whether it is open, refuse and let the person confirm that
    it is closed, because otherwise a broken entry could never be repaired. An entry whose folder is gone may pass. A program
    that Windows won't let us look at, with the name of one in the app's folder, counts as "can't say": that is how the app
-   looks when it is open in another account.
+   looks when it is open in another account. `unins<digits>.exe` is left out, because nearly every app has one. **Another
+   person's own copy of the app on the same PC causes the question too:** it has the same program names, and Windows gives a
+   normal program no way to tell the two apart.
    - **The rule for that confirmation (`personSaysClosed`):** only the answer to that one question sets it, for that one
      install. It is never stored, never taken from the command line, and never used for "update all". It doesn't help
      against an app that is seen open.
+   - **"Update all" can't ask,** so it skips such apps and names them.
 4. **Make a private folder** in the manager's own data folder, named `run-` and 32 random hex digits. It has two folders:
    `setup` for the installer and nothing else, and `temp` for what the installer unpacks. Copy the download in, checking
    that neither is a link. The copy is called `installer-` and the first 8 digits of the folder's name, and Inno names its
@@ -84,7 +87,9 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
 8. **Wait, holding the file, until nothing runs from the private folder any more.** The program we started ending isn't
    enough: Inno's second program does the work, and goes on if someone ends the first. Then the first one's exit code says
    nothing and isn't used. Before giving it up, the manager looks again after 100 ms, because a program that just ended may
-   still be listed. If it can't be told whether something still runs, the folder and the record stay. A program with this
+   still be listed. If the second program finishes within that look (about 100 ms here, about 600 ms in `recover()`, which
+   only looks twice a second), the ended one's code does count; the table below keeps that from being called a failure. If it
+   can't be told whether something still runs, the folder and the record stay. A program with this
    install's own name (step 4) that Windows won't let us look at counts as "can't be told": that is how an installer looks
    once someone gave it another account's administrator rights. Other installs' programs don't count. After 10 minutes, say it is still running. Never kill it: a half-finished install is worse.
 9. **Check the result** against step 3, then delete the folder and release the lock.
@@ -105,7 +110,8 @@ The rows are checked from the top, and the first that fits counts:
 | Exit code 0 or 3010, but the entry didn't change or has another version | "The installer finished, but *App* isn't there as expected." |
 | No exit code (after a crash, or the first program was ended), but this user's entry changed and has the expected version | "*App* seems to be installed, but the install was interrupted. Repair it?" Never "Installed": Inno writes the entry before the last of its work |
 | No exit code otherwise | "The install was interrupted. Install again?" |
-| Any other exit code | "The install didn't finish," with the code and the option to try again |
+| Any other exit code, but this run made the entry, or changed it to the expected version | "*App* seems to be installed, but the install was interrupted. Repair it?" A failing Inno installer takes its entry back, so most likely only its first program was ended |
+| Any other exit code, also in a repair of the same version, whose entry was there before | "The install didn't finish," with the code and the option to try again |
 
 **No message holds a path,** because a path holds the user's name and a message can end up in a report. The install record
 holds paths too, so it is never attached to a report.
@@ -129,8 +135,8 @@ the same time. An installer that hangs holds up no other app. This runs on a wor
 app as soon as it is known, after cleaning up and unlocking it, so a repair can start at once. The window never waits for it,
 and the calls come from the worker thread. Closing the window ends the waiting, not the install.
 
-**What can't be sorted out is named.** If a record can't be opened, or it can't be told whether its installer still runs, the
-person sees at once: "An earlier install of *App* couldn't be checked. Restart your PC, then open IceSuite Manager again."
+**What can't be sorted out is named.** If a record can't be opened, or it can't be told whether its installer or uninstaller still runs, the
+person sees at once: "An earlier install or removal of *App* couldn't be checked. Restart your PC, then open IceSuite Manager again."
 If a newer manager wrote the record, a restart doesn't help, so it says: "A newer IceSuite Manager started an install of *App*.
 Update IceSuite Manager to finish it." That record and its folder are left alone.
 

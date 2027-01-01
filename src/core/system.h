@@ -41,6 +41,12 @@ struct OpenPrograms {
     bool none() const { return known && names.isEmpty(); }
 };
 
+// What is there of an app at its uninstaller's path. An empty .dat counts as gone: Inno Setup empties it before deleting it.
+struct Remains {
+    bool known = true;               // false: Windows couldn't say, or the drive isn't there
+    bool folder = false, exe = false, dat = false;
+};
+
 struct StoredRecord {
     enum State { Missing, Unreadable, Read } state = Missing;
     QByteArray bytes;
@@ -70,6 +76,7 @@ public:
     virtual quint64 startTime() const = 0;   // with the id, names this process for good (ids are used again)
     virtual bool runsFile(const VerifiedFile &file) const = 0;
     virtual bool letGo() = 0;
+    virtual bool endsWithUs() const { return false; }   // let go, but Windows still ends it when this program ends
     enum class Wait { Ended, StillRunning, Failed };
     virtual Wait wait(int ms) = 0;
     virtual std::optional<quint32> exitCode() const = 0;
@@ -102,10 +109,28 @@ public:
     virtual std::unique_ptr<InstallerProcess> findProcess(quint32 id, quint64 startTime, const QString &folder) const;
     virtual void pause(int ms) const;
 
+    // Removing an app:
+    virtual Remains remains(const QString &uninstaller) const;
+    // What runs from exactly this file or from the run folder (may be empty). Can't say when there is a program Windows won't
+    // let us look at with the uninstaller's name, or the one Inno Setup gives every uninstaller's second program.
+    virtual OpenPrograms openUninstallers(const QString &uninstaller, const QString &runFolder) const;
+    // Why an app in this folder (a real path) may not be removed by us, or nothing: a place that holds more than this app.
+    virtual QString folderNotAllowed(const QString &folder, const QString &app) const;
+
+    // Files that Windows deletes, moves or replaces at the next restart; nothing when it won't say.
+    virtual std::optional<QStringList> plannedChanges() const;
+    virtual QString standardFolder(const QString &name) const;                // where our installers go by themselves
+    virtual qint64 startedAt() const;                                         // when Windows started, in ms; exact to some seconds
+    // Whether Windows was restarted since the same changes were last asked about, so that another restart won't help either.
+    bool outlivedARestart(const QString &app, const QStringList &changes);
+
     // For closing the window: whoever waits for an installer gives up soon, and the installer goes on by itself. The record
     // stays, so the next start sorts it out. From any thread.
     void stopWaiting() { m_stop = true; }
     bool stopped() const { return m_stop; }
+    // While false, closing this program would end an installer or uninstaller midway: the window has to stay. From any thread.
+    bool mayClose() const { return m_tied == 0; }
+    std::unique_ptr<Hold> stayOpen();
     virtual int patienceMs() const { return 10 * 60 * 1000; }                 // then the person is told it still runs
 
     virtual bool saveRecord(const QString &app, const QByteArray &json);
@@ -123,11 +148,18 @@ public:
 private:
     QString m_data;
     std::atomic<bool> m_stop{false};
+    std::atomic<int> m_tied{0};
 };
 
 bool isRunFolderName(const QString &name);
 // "installer-" and the first 8 hex digits of the run folder's name. Inno Setup calls its second program the same, with .tmp.
 // So an installer can be told by its name even when nothing else about it can be seen, and never mistaken for another's.
 QString installerName(const QString &runFolder);
+
+QString folderOf(const QString &program);                                     // without a backslash at the end
+// Reads the raw value: pairs of texts, where an empty second one means "delete". Both halves count, because a file moved into a
+// folder replaces one there.
+QStringList parsePlannedChanges(const QByteArray &utf16);
+QStringList inFolder(const QStringList &paths, const QString &folder);        // those that are the folder, or in it
 
 } // namespace icesuite

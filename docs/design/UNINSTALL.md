@@ -22,6 +22,7 @@ Every refusal names a way out: **repair** (install again, then remove) or **Wind
 | It can't be told whether it is open | the person confirms it is closed, as for installing |
 | The entry's command isn't exactly one quoted path to `unins<digits>.exe` | repair, or Windows' list |
 | The uninstaller is missing, or the `.dat` of the same name beside it is missing or empty | repair |
+| The uninstaller is signed, and the `.msg` of the same name beside it is missing or empty: it can't run without | repair |
 | The folder fails the rules below | Windows' list |
 
 `QuietUninstallString` is ignored.
@@ -61,8 +62,8 @@ programs don't count, so starting the app again can't make this endless.
 
 **An elevated copy** probably doesn't use our TEMP. A process we can't open that is called like the uninstaller or `_unins.tmp`
 may be ours, or anyone else's: Inno gives every uninstaller's second program that name. So **the disk decides**. If the entry,
-the `.dat` and the folder are gone, the app is removed, whoever else is running. "Can't tell" counts only while something is
-left.
+the `.dat` and the `.exe` are gone, the app is removed, whoever else is running. "Can't tell" counts only while one of these
+three is left. The folder doesn't count: a file of the person's own may keep it.
 
 ## 5. The result
 Inno removes the entry **first**, then the files, then the `.dat`, then the `.exe`. So a missing entry alone proves nothing.
@@ -72,7 +73,7 @@ lists: one for all users that appears is a different entry, not "no entry".
 | What is there | Result | Offered |
 |---|---|---|
 | Entry or folder can't be read, or the drive is gone | Can't check | restart, look again |
-| Something is left, and it can't be told whether the uninstaller still runs | Can't check | restart, look again |
+| The entry, the `.dat` or the `.exe` is left, and it can't be told whether the uninstaller still runs | Can't check | restart, look again |
 | An entry that differs from the one before | Someone installed it again: not judged, no retry | nothing |
 | Same entry, `.exe` and `.dat` there | Not removed (stopped early) | try again |
 | Same entry, `.exe` or `.dat` gone | Windows' entry was left behind | repair, then remove |

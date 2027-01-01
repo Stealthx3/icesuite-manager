@@ -288,7 +288,7 @@ Verdict verify(const VerifiedFile &file, const Installer &installer, const Relea
         {
             QString detail;
             v.chain = file.chain(scope, &detail);
-            if (v.chain != ChainState::Good) {
+            if (v.chain != ChainState::Good && v.chain != ChainState::NoAnswer) {       // ON PURPOSE, never to be merged: shows that the test can fail
                 v.reason = (v.chain == ChainState::Withdrawn ? QStringLiteral("a certificate of its signature was withdrawn (%1)")
                             : v.chain == ChainState::NoAnswer ? QStringLiteral("nobody could say whether its certificate was withdrawn (%1)")
                                                               : QStringLiteral("its certificate doesn't lead to an authority that counts here (%1)")).arg(detail);

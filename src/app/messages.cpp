@@ -95,14 +95,14 @@ Message textFor(const Refused &no, const Situation &at)
     case Refusal::InstalledForAll:
         if (no.removalWaits) return removalUnfinished(at, no.oldFolder, true);
         return say(tr("%1 is installed for everyone on this PC. IceSuite Manager can't change that; Windows' own list of apps can remove it.").arg(n), {Choice::OpenWindowsList});
-    case Refusal::AppIsOpen: return say(tr("%1 is open (%2). Close it, then try again.").arg(n, no.detail), {Choice::TryAgain});
+    case Refusal::AppIsOpen: return say(tr("%1 is open (%2). Close it, then try again.").arg(n, oneLine(no.detail, 200)), {Choice::TryAgain});
     case Refusal::CantTellIfOpen:
         return say(tr("Windows can't say whether %1 is open. Someone else who is signed in on this PC may be using it. Is it closed?").arg(n), {Choice::SaysClosed});
     case Refusal::Older: {
         const QString offered = tr("The version offered here is %1.").arg(at.offered);
         Message m = no.detail.isEmpty()
             ? say(tr("%1 is installed, but its version can't be told. It may be newer.").arg(n) + u' ' + offered)
-            : say(tr("Version %2 of %1 is installed.").arg(n, no.detail) + u' ' + offered + u' ' + tr("It is older, or the two can't be compared."));
+            : say(tr("Version %2 of %1 is installed.").arg(n, oneLine(no.detail, 40)) + u' ' + offered + u' ' + tr("It is older, or the two can't be compared."));
         m.offers.prepend({Choice::InstallAnyway, tr("Install %1").arg(at.offered)});
         return m;
     }
@@ -171,8 +171,8 @@ Message textFor(const Outcome &o, const Situation &at)
     case Result::Installed:
     case Result::InstalledRestartNeeded:
     case Result::SeemsInstalled: {
-        QString text = o.result == Result::Installed ? tr("%1 %2 is installed.").arg(n, o.version)
-            : o.result == Result::InstalledRestartNeeded ? tr("%1 %2 is installed. Restart your PC to finish.").arg(n, o.version)
+        QString text = o.result == Result::Installed ? tr("%1 %2 is installed.").arg(n, oneLine(o.version, 40))
+            : o.result == Result::InstalledRestartNeeded ? tr("%1 %2 is installed. Restart your PC to finish.").arg(n, oneLine(o.version, 40))
                                                          : tr("%1 seems to be installed, but the install was interrupted.").arg(n);
         if (o.result != Result::InstalledRestartNeeded) text = withRestart(text);
         if (o.result != Result::SeemsInstalled && (o.removalWaits || at.repairedToRemove)) {
@@ -258,8 +258,9 @@ Message about(const Unresolved &u, const QString &name)
     return error(say(tr("An earlier install or removal of %1 couldn't be checked. Restart your PC, then open IceSuite Manager again.").arg(name)));
 }
 
-Message askToInstall(Install what, const QString &name, const QString &version, const QString &installed, bool isSigned, const ListAge &age)
+Message askToInstall(Install what, const QString &name, const QString &version, const QString &there, bool isSigned, const ListAge &age)
 {
+    const QString installed = oneLine(there, 40);          // any program of this user can write in Windows' list
     QString text;
     const bool repair = what == Install::Repair || what == Install::RepairToRemove;
     switch (what) {
@@ -271,12 +272,15 @@ Message askToInstall(Install what, const QString &name, const QString &version, 
     if (repair && !installed.isEmpty() && installed != version)
         text += u'\n' + tr("The channel no longer has version %1, so version %2 is installed.").arg(installed, version);
     if (!isSigned) text += u'\n' + tr("The app isn't signed yet: IceSuite Manager can check that the file is the one the channel lists, but not who made it.");
-    if (!age.since.isEmpty()) text += u'\n' + tr("This list is from %1 and couldn't be refreshed, so there may be a newer version.").arg(age.since);
+    if (!age.since.isEmpty())
+        text += u'\n' + (age.couldNotRefresh ? tr("This list is from %1 and couldn't be refreshed, so there may be a newer version.")
+                                             : tr("This list is from %1, so there may be a newer version.")).arg(age.since);
     text += u'\n' + tr("Windows should not ask you for permission during this install. If it does, choose No.");
     return {text, {}, {{Choice::Start, what == Install::Update ? tr("Update") : what == Install::New ? tr("Install") : tr("Repair")}, {Choice::Dismiss, tr("Cancel")}}};
 }
-Message askToRemove(const QString &name, const QString &installed)
+Message askToRemove(const QString &name, const QString &there)
 {
+    const QString installed = oneLine(there, 40);
     Message m{(installed.isEmpty() ? tr("Remove %1 (its version isn't known)?").arg(name) : tr("Remove %1 %2?").arg(name, installed)) + u' '
                 + tr("Everything in its folder may be deleted, including files you put there. Settings kept elsewhere may stay on this PC.\n"
                      "If Windows asks for administrator rights, answer No. Removing this app doesn't need them."),

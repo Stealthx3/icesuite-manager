@@ -18,6 +18,8 @@ QString machineArch()
 
 CatalogModel::CatalogModel(FeedClient *client, QObject *parent) : QAbstractListModel(parent), m_client(client)
 {
+    connect(&m_minutes, &QTimer::timeout, this, &CatalogModel::tick);
+    m_minutes.start(60 * 1000);
     connect(client, &FeedClient::indexLoaded, this, [this] {
         updateRows();
         emit statusChanged();
@@ -88,7 +90,7 @@ const IndexEntry *CatalogModel::entryOf(const QString &app) const
 void CatalogModel::readInstalled(const QString &app)
 {
     const Inventory now = findInstalled(app);
-    if (!now.entries.isEmpty() && !now.entries.first().name.trimmed().isEmpty()) m_names.insert(app, now.entries.first().name.trimmed().left(100));
+    if (const QString name = now.entries.isEmpty() ? QString() : oneLine(now.entries.first().name, 100); !name.isEmpty()) m_names.insert(app, name);
     m_installed.insert(app, now);
 }
 
@@ -158,7 +160,7 @@ QString CatalogModel::installedText(const QString &app, const QString &offeredVe
     const Inventory inv = installed(app);
     QStringList lines;
     for (const InstalledApp &a : inv.entries) {
-        const QString version = a.version.isEmpty() ? tr("unknown version") : a.version;
+        const QString shown = oneLine(a.version, 40), version = shown.isEmpty() ? tr("unknown version") : shown;
         QString line = a.scope == Scope::User ? tr("Installed for you: %1").arg(version) : tr("Installed for all users: %1").arg(version);
         if (!offeredVersion.isEmpty() && compareInstalled(a.version, offeredVersion) == InstalledState::UpdateAvailable)
             line += tr(" (%1 is available)").arg(offeredVersion);
@@ -182,18 +184,34 @@ QString CatalogModel::sourceNotice() const
 
 QString CatalogModel::oldNotice() const
 {
-    if (m_client->isOld()) return tr("This list is from %1 and couldn't be refreshed. It may be out of date. Removing apps works without it.").arg(listAge().since);
+    if (const ListAge age = listAge(); !age.since.isEmpty())
+        return (age.couldNotRefresh ? tr("This list is from %1 and couldn't be refreshed. It may be out of date. Removing apps works without it.")
+                                    : tr("This list is from %1. It may be out of date. Choose Refresh to load it again.")).arg(age.since);
     return m_failed && !m_rows.isEmpty() ? tr("The channel's list couldn't be loaded. Apps that are installed for you can still be removed.") : QString();
 }
 
-void CatalogModel::opened() {}
-void CatalogModel::tick() {}
+bool CatalogModel::needsRefresh() const { return !busy() && (m_failed || m_client->isOld()); }
+
+void CatalogModel::opened()
+{
+    const qint64 since = m_lastTry.isValid() ? m_lastTry.secsTo(m_client->now()) : 0;       // before the first refresh: nothing to do yet
+    if (needsRefresh() && (since < 0 || since >= 5 * 60)) refresh();                         // not at every change of windows
+}
+
+void CatalogModel::tick()
+{
+    const QDateTime now = m_client->now();
+    const bool slept = m_lastTick.isValid() && m_lastTick.secsTo(now) > 3 * 60;
+    m_lastTick = now;
+    if (std::exchange(m_slept, slept) && !slept && needsRefresh()) refresh();                // the network needs a moment after waking up
+    else emit statusChanged();                                                              // the list may have become old
+}
 
 ListAge CatalogModel::listAge() const
 {
     if (!m_client->isOld()) return {};
     const QDateTime at = m_client->loadedAt();
-    return {at.date() == QDate::currentDate() ? at.toString(QStringLiteral("HH:mm")) : QLocale().toString(at, QLocale::ShortFormat), true};
+    return {QLocale().toString(at, QLocale::ShortFormat), m_client->couldNotRefresh()};
 }
 
 QByteArray CatalogModel::asText() const
@@ -204,7 +222,7 @@ QByteArray CatalogModel::asText() const
     for (int i = 0; i < rowCount(); ++i) {
         const QModelIndex ix = index(i);
         text += data(ix, AppRole).toString().toUtf8() + ' ' + data(ix, VersionRole).toString().toUtf8() + ' '
-              + (data(ix, InstallableRole).toBool() ? "installable" : "listed") + '\n';
+              + (data(ix, InstallableRole).toBool() ? "installable" : entryOf(m_rows[i]) ? "listed" : "not on the channel") + '\n';
     }
     for (const QString &app : m_rows) {
         const Inventory inv = installed(app);
@@ -219,6 +237,7 @@ QByteArray CatalogModel::asText() const
 void CatalogModel::refresh()
 {
     m_failed = false;
+    m_lastTry = m_client->now();
     m_client->refresh();                     // the rows stay until a new list is there
     updateRows();
     emit busyChanged();

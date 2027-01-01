@@ -92,6 +92,7 @@ private:
         bool removing = false;
         icesuite::InstallRequest install;
         bool saysClosed = false;
+        icesuite::Inventory asked;                                       // what was installed when a removal was asked about or offered
         bool repairToRemove = false;
         // What stays known about the app while the window is open:
         bool removalWaits = false;

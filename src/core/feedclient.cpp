@@ -15,6 +15,7 @@ QString problemOf(const QNetworkReply *reply)
 {
     return reply->url().isLocalFile() ? FeedClient::tr("the file can't be read") : reply->errorString();
 }
+constexpr qint64 kOldAfterSeconds = 60 * 60, kClockMayDrift = 5 * 60;
 constexpr qint64 kMaxDocumentBytes = 4 * 1024 * 1024;  // a feed or index is a few KB; refuse anything absurd
 }
 
@@ -31,7 +32,12 @@ void FeedClient::setChannelRoot(const QUrl &root)
     m_old = false;
 }
 
-bool FeedClient::isOld() const { return m_old; }
+bool FeedClient::isOld() const
+{
+    if (m_index.apps.isEmpty()) return false;              // there is no list
+    const qint64 age = m_loadedAt.secsTo(now());
+    return m_old || age >= kOldAfterSeconds || age < -kClockMayDrift;          // a clock that was put back can't say how old it is
+}
 
 void FeedClient::fail(const QString &message)
 {

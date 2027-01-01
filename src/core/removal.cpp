@@ -98,14 +98,32 @@ void putBack(System &system, const QString &app, const QByteArray &earlier)
 
 Result judgeRemoval(const Inventory &before, const Inventory &after, const Remains &left)
 {
-    (void)before; (void)after; (void)left;
-    return Result::CantCheck;
+    if (!after.isKnown() || !before.isKnown() || !left.known) return Result::CantCheck;
+    for (const InstalledApp &a : after.entries)
+        if (!before.entries.contains(a)) return Result::InstalledAgain;
+    if (!after.entries.isEmpty()) return left.exe && left.dat ? Result::NotRemoved : Result::EntryLeft;
+    // Inno Setup takes the entry away first, so that it is gone proves nothing yet
+    if (left.dat) return Result::RemovalUnfinished;
+    return left.folder ? Result::RemovedFilesLeft : Result::Removed;
 }
 
 std::variant<PreparedRemoval, Refused> prepareRemoval(System &system, const RemovalRequest &r)
 {
-    (void)system; (void)r;
-    return Refused{Refusal::NotStarted, QStringLiteral("not built yet")};
+    if (auto no = refusedForElevation(system)) return *no;
+    if (r.app == kThisManager) return Refused{Refusal::ThisManager, {}};
+    if (uninstallKeyFor(r.app).isEmpty()) return Refused{Refusal::NotInstalled, {}};
+    PreparedRemoval p;
+    p.m_app = r.app;
+    p.m_personSaysClosed = r.personSaysClosed;
+    p.m_lock = system.lockApp(r.app);
+    if (!p.m_lock) return Refused{Refusal::Busy, {}};
+    auto checked = check(system, r.app, r.personSaysClosed);
+    if (auto *no = std::get_if<Refused>(&checked)) return *no;
+    const Checked &c = std::get<Checked>(checked);
+    p.m_before = c.before;
+    p.m_uninstaller = c.uninstaller;
+    p.m_finishes = c.finishes;
+    return p;
 }
 
 std::variant<Outcome, Refused> runRemoval(System &system, PreparedRemoval &&removal, const std::function<void()> &stillRunning)
@@ -166,8 +184,14 @@ std::variant<Outcome, Refused> runRemoval(System &system, PreparedRemoval &&remo
 
 bool forgetRemoval(System &system, const QString &app)
 {
-    (void)system; (void)app;
-    return false;
+    if (system.elevation() != Elevation::Normal) return false;
+    const auto lock = system.lockApp(app);
+    const StoredRecord stored = lock ? system.readRecord(app) : StoredRecord{};
+    if (stored.state != StoredRecord::Read) return false;
+    const auto record = Record::fromBytes(stored.bytes);
+    if (!record || record->kind != Record::Kind::Removal || !record->folder.isEmpty()) return false;
+    system.removeRecord(app);
+    return true;
 }
 
 Watch watchRemoval(System &system, InstallerProcess *process, const QString &app, const Record &record)

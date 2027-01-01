@@ -101,7 +101,7 @@ bool programNames(const QString &folder, QSet<QString> *names)
         if (--left < 0) return false;
         it.next();
         const QString name = it.fileName().toLower();
-        if (name.endsWith(u".exe")) names->insert(name);
+        if (name.endsWith(u".exe") && !uninstaller.match(name).hasMatch()) names->insert(name);
     }
     return true;
 }
@@ -238,8 +238,16 @@ QString folderOf(const QString &program)
 
 QStringList parsePlannedChanges(const QByteArray &utf16)
 {
-    (void)utf16;
-    return {};
+    // split at every end of text, over the whole length: an empty text in the middle is a deletion's second half, not the end
+    const QString all(reinterpret_cast<const QChar *>(utf16.constData()), utf16.size() / 2);
+    QStringList paths;
+    for (QString p : all.split(QChar(u'\0'), Qt::SkipEmptyParts)) {
+        const qsizetype at = p.indexOf(u"\\??\\");          // what is before it, such as "!", says how to move
+        if (at >= 0) p = p.mid(at + 4);
+        else if (p.startsWith(u'!')) p = p.mid(1);
+        if (!p.isEmpty()) paths << p;
+    }
+    return paths;
 }
 
 QStringList inFolder(const QStringList &paths, const QString &folder)
@@ -355,8 +363,25 @@ OpenPrograms System::openUninstallers(const QString &uninstaller, const QString 
 
 Remains System::remains(const QString &uninstaller) const
 {
-    (void)uninstaller;
-    return {};
+    Remains r;
+    const auto there = [&r](const QString &path, bool *empty) {
+        const Handle h = openItself(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+        const DWORD why = h ? 0 : GetLastError();
+        FILE_STANDARD_INFO info{};
+        if (h && empty) {
+            if (GetFileInformationByHandleEx(h.get(), FileStandardInfo, &info, sizeof(info))) *empty = info.EndOfFile.QuadPart == 0;
+            else r.known = false;
+        }
+        if (!h && why != ERROR_FILE_NOT_FOUND && why != ERROR_PATH_NOT_FOUND) r.known = false;
+        return bool(h);
+    };
+    bool empty = false;
+    r.folder = there(folderOf(uninstaller), nullptr);
+    r.exe = there(uninstaller, nullptr);
+    r.dat = there(uninstaller.chopped(4) + QStringLiteral(".dat"), &empty) && !empty;
+    // a drive that isn't there looks the same as a deleted folder
+    if (!r.folder && !there(uninstaller.left(3), nullptr)) r.known = false;
+    return r;
 }
 
 namespace {
@@ -393,13 +418,49 @@ QStringList otherApps(const QString &app)
 
 QString System::folderNotAllowed(const QString &folder, const QString &app) const
 {
-    (void)folder; (void)app;
+    const QString drive = folder.left(3);
+    if (drive.size() < 3 || folder.size() <= 3) return QStringLiteral("it is a whole drive");
+    const UINT type = GetDriveTypeW(wide(drive));
+    if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE && type != DRIVE_RAMDISK) return QStringLiteral("it isn't on a drive of this PC");
+    const QString mine = folder + u'\\';
+    const auto holds = [&mine](const QString &other) {     // it is that folder, or above it; by real paths
+        bool missing = false;
+        const QString real = realFolder(other, &missing);
+        return !real.isEmpty() && real.startsWith(mine, Qt::CaseInsensitive);
+    };
+    const QString local = knownFolder(FOLDERID_LocalAppData), windows = knownFolder(FOLDERID_Windows), profile = knownFolder(FOLDERID_Profile);
+    if (local.isEmpty() || windows.isEmpty() || profile.isEmpty()) return QStringLiteral("Windows didn't say where its own folders are");
+    for (const QString &p : {profile, windows, knownFolder(FOLDERID_ProgramFilesX64), knownFolder(FOLDERID_ProgramFilesX86), local, knownFolder(FOLDERID_RoamingAppData),
+                             local + QStringLiteral("\\Programs"), local + QStringLiteral("\\Programs\\IceSuite")})
+        if (!p.isEmpty() && holds(p)) return QStringLiteral("it is a folder that many programs share");
+    bool missing = false;
+    if (const QString w = realFolder(windows, &missing); w.isEmpty() || mine.startsWith(w, Qt::CaseInsensitive)) return QStringLiteral("it is in Windows' own folder");
+    for (const QString &p : otherApps(app))
+        if (QDir::isAbsolutePath(p) && !p.startsWith(u"\\\\") && holds(p)) return QStringLiteral("another app is in it");
     return {};
 }
 
 std::optional<QStringList> System::plannedChanges() const
 {
-    return std::nullopt;
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager", 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) return std::nullopt;
+    QStringList paths;
+    bool ok = true;
+    for (const wchar_t *name : {L"PendingFileRenameOperations", L"PendingFileRenameOperations2"}) {
+        QByteArray raw;
+        DWORD bytes = 0;
+        LSTATUS s = RegQueryValueExW(key, name, nullptr, nullptr, nullptr, &bytes);
+        for (int i = 0; i < 5 && (s == ERROR_SUCCESS || s == ERROR_MORE_DATA); ++i) {   // it may grow in between
+            raw.resize(qsizetype(bytes) + 2);
+            bytes = DWORD(raw.size());
+            s = RegQueryValueExW(key, name, nullptr, nullptr, reinterpret_cast<BYTE *>(raw.data()), &bytes);
+            if (s == ERROR_SUCCESS) { raw.resize(qsizetype(bytes)); break; }
+        }
+        if (s == ERROR_SUCCESS) paths << parsePlannedChanges(raw);
+        else if (s != ERROR_FILE_NOT_FOUND) ok = false;
+    }
+    RegCloseKey(key);
+    return ok ? std::optional(paths) : std::nullopt;
 }
 
 QString System::standardFolder(const QString &name) const

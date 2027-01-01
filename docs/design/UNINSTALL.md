@@ -1,7 +1,7 @@
 # Design: uninstalling one app
 
-Status: **agreed by the coordinating session on 31 Dec 2026** (the owner may overrule), after two security reads. Not built
-yet. It builds on [RUNNER.md](RUNNER.md). **(measure)** marks what isn't known yet: a CI test must show it before the code
+Status: **agreed by the coordinating session on 31 Dec 2026** (the owner may overrule), after two security reads. The
+core is built in `src/core/removal.*`; nothing in the window calls it yet. It builds on [RUNNER.md](RUNNER.md). **(measure)** marks what isn't known yet: a CI test must show it before the code
 relies on it.
 
 ## 1. What it does
@@ -34,7 +34,8 @@ install that broke off can leave an empty one too.
 - The uninstaller must lie directly in the entry's InstallLocation.
 - Neither the folder, the `.exe` nor the `.dat` may be a link.
 - The folder must be on a local drive. It must not be a drive root, the profile or a folder above it, Windows, Program
-  Files, `%LOCALAPPDATA%\Programs`, the shared `IceSuite` folder, or a folder that holds another listed app's folder.
+  Files, `%LOCALAPPDATA%\Programs`, the shared `IceSuite` folder, or a folder that holds another listed app's folder. The same
+  goes for anything above one of these, and for anything inside Windows' own folder.
 
 ## 3. What the person is asked
 "Remove *App*? Everything in its folder may be deleted, including files you put there. Settings kept elsewhere may stay on
@@ -49,10 +50,11 @@ uninstaller verified: it runs with the person's own rights, so it can do nothing
    folder, as for installing: any other would get in the way of its own clean-up.
 2. Read the entry again and repeat every check in section 2, holding the `.exe` and `.dat` open.
 3. Start it paused in the job with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` and nothing else.
-4. **While it is paused, write the record**: kind `uninstall`, app, version, the entry as it was, the real paths of
-   folder, `.exe` and `.dat`, process and start time, run folder.
+4. **While it is paused, write the record**: kind `removal`, app, version, the entry as it was, the uninstaller's real
+   path (folder and `.dat` follow from it), process and start time, run folder.
 5. Close our handles on `.exe` and `.dat`, let it go, and **untie it from the job at once**. From then on, closing or
-   crashing the manager doesn't stop it. If untying fails, the job stays open and the window refuses to close until it is over.
+   crashing the manager doesn't stop it. If untying fails, the job stays open and the window refuses to close until it is over
+   (`System::mayClose()`).
 6. In the window's PR: while this runs, ask Windows to hold a sign-out or shutdown, with "Removing *App*", set from
    the window's own thread. The person can override that, so section 5 must cope with a stop at any point.
 
@@ -87,7 +89,9 @@ lists: one for all users that appears is a different entry, not "no entry".
 - **"Finish removing"** has no entry to check against, so it uses the recorded paths with the same rules, and the `.exe` and
   `.dat` must both be there. A changed record gains an attacker nothing: whoever can write it can already run programs as
   this user.
-- **After two failed tries** the manager stops offering "try again" and offers repair.
+- **After two failed tries** the manager stops offering "try again" and offers repair. The window counts them.
+- **"Can't check" keeps the record,** so that it can be looked at again. If that never works, for example because the drive is
+  gone for good, the person can have it forgotten (`forgetRemoval()`), but not while the uninstaller may still run.
 
 **Repair** installs the same version again, and only after the person agrees: "Parts of the app are missing. IceSuite can put
 them back and then remove it properly." After the repair the person chooses: **remove it now, or keep the app**.
@@ -105,6 +109,8 @@ them back and then remove it properly." After the repair the person chooses: **r
   crash during the repair would lose the old folder and the uninstaller's path. Whatever becomes of the repair, the
   unfinished uninstall is there again afterwards. It goes when the removal succeeds, or when the person keeps the
   repaired app.
+- **When an unfinished uninstall's app is there again,** after a repair or because someone installed it by hand, every start asks
+  once more: remove it, or keep it? Until then the app isn't updated.
 - `recover()` treats both kinds alike: finished ones first, the rest side by side.
 
 ## 7. Deletions planned for the next restart
@@ -132,7 +138,8 @@ After an uninstall that left files, the folder is still known and is checked too
   taken off the front first.
 
 **It never blocks for good.** Some entries are known to survive restarts. If the same ones are still there after a restart,
-or the person chooses to go on, the install goes on. If the list can't be read, the install goes on too, and a restart is
+or the person chooses to go on, the install goes on. To know them again, the manager keeps a checksum of them and when Windows
+had started, never the paths. If the list can't be read, the install goes on too, and a restart is
 advised when an uninstall left files.
 
 ## 8. Our installers must not set uninstall logging

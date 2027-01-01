@@ -62,8 +62,9 @@ std::optional<Refused> refusedForState(const System &system, const Inventory &no
 // alone, and when the list can't be read: this must never block for good.
 bool restartChanges(System &system, const QString &app, const QString &folder)
 {
-    (void)system; (void)app; (void)folder;
-    return false;
+    const auto planned = system.plannedChanges();
+    const QStringList here = planned && !folder.isEmpty() ? inFolder(*planned, folder) : QStringList();
+    return !here.isEmpty() && !system.outlivedARestart(app, here);
 }
 
 // The result of an install that is over, then the clean-up. While the app is locked.
@@ -103,8 +104,7 @@ Result judge(const Inventory &before, const Inventory &after, const QString &ver
     // for this version was there before and says nothing.
     const bool hadIt = std::any_of(before.entries.begin(), before.entries.end(),
                                    [&](const InstalledApp &a) { return a.scope == Scope::User && a.version == version; });
-    (void)hadIt;
-    return Result::Failed;
+    return there && !hadIt ? Result::SeemsInstalled : Result::Failed;
 }
 
 std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequest &r)

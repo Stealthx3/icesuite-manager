@@ -1,7 +1,9 @@
 #include "channel.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QRegularExpression>
+#include <QSet>
 
 namespace icesuite {
 
@@ -15,7 +17,47 @@ Channel testChannel()
     // Pinned here when SignPath's certificate exists, and not before verify() refuses both a withdrawn certificate and one
     // whose state can't be checked (docs/design/REVOCATION.md). Today that holds only because nothing is pinned.
     c.publisher = QString();
+    c.listKeys = listKeysFor(c.name);
     return c;
+}
+
+QByteArray ListKey::id() const { return point.size() == 64 ? QCryptographicHash::hash(point, QCryptographicHash::Sha256) : QByteArray(); }
+
+int Channel::longestListLife() const { return name == u"test" ? 30 : name == u"stable" ? 180 : 0; }
+
+const QList<ChannelKeys> &builtInListKeys()
+{
+    static const QList<ChannelKeys> none;
+    return none;
+}
+
+ListKeys listKeysFor(const QString &channel, const QList<ChannelKeys> &table)
+{
+    ListKeys keys;
+    for (const ChannelKeys &k : table)
+        if (k.channel == channel) { keys = k.keys; break; }
+    keys.builtAt = QDateTime::fromString(QStringLiteral(ICESUITE_MANAGER_BUILT_AT), Qt::ISODate);
+    return keys;
+}
+
+QString problemWithKeys(const QList<ChannelKeys> &table)
+{
+    QSet<QString> channels;
+    QSet<QByteArray> points;
+    for (const ChannelKeys &k : table) {
+        Channel c;
+        c.name = k.channel;
+        if (c.longestListLife() == 0) return QStringLiteral("'%1' is no channel").arg(k.channel);
+        if (channels.contains(k.channel)) return QStringLiteral("%1 is there twice").arg(k.channel);
+        channels.insert(k.channel);
+        for (const ListKey &key : {k.keys.main, k.keys.spare}) {
+            if (key.point.size() != 64) return QStringLiteral("%1: a key isn't whole").arg(k.channel);
+            if (key.lowestSequence < 1) return QStringLiteral("%1: a key without a lowest number").arg(k.channel);
+            if (points.contains(key.point)) return QStringLiteral("%1: a key that is there already").arg(k.channel);
+            points.insert(key.point);
+        }
+    }
+    return {};
 }
 
 QUrl sourceFromText(const QString &text)

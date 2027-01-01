@@ -58,6 +58,9 @@ This file tracks it as checkboxes. Dates are forecasts; work starts when its dep
       checked by Windows itself, one key and a spare for each channel. The owner makes the keys later in their own sitting;
       until then nothing is signed or created
       - [x] The check itself, with keys made inside the tests (`src/core/signedlist.h`): signature, number, dates, the spare, 30 days
+      - [x] Its limits and its memory: the keys belong to the channel, how far a number may jump, how long a list may last, one answer for one list,
+            the kept list with a lock (`src/core/liststore.h`)
+      - [ ] One example signed by `openssl`, read by our check
       - [ ] The manager uses it: fetches `index.json.sig`, both again once if they don't match, each feed by its checksum, the list kept on
             disk, asked with every question and again before the installer starts. The list's `withdrawn` entries
 

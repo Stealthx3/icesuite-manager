@@ -77,6 +77,7 @@ latest time that our web server confirmed within a day (not the PC's clock alone
 - **The clock is ahead:** the list looks too old. The manager compares with the time our web server gives, and says which of the two it is.
 - **Any source can only make the manager stricter.** A list has ended when the PC's clock, the server's time or the known time says so.
   None of them can bring an ended list back. (New: until now the server's time only chose the message.)
+- **A list signed in the future,** by more than a day: if our server agrees with the PC, the list is wrong and not the clock, and the manager says that.
 - What it can't see: a clock that is behind, but not behind the known time, while the network is blocked. Then a list lasts longer by
   that much. A program running as the person could also change the stored time, but it can already do more than that.
 

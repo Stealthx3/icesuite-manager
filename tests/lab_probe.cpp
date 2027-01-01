@@ -10,7 +10,7 @@
 //   lab-probe look SECONDS                    which uninstallers this program can see, and where they run from
 //   lab-probe mark FILE                       marks a file for deletion at the next restart
 // Options: --out=FILE, --closed, --go-on, --repair (the person's answers), --crash-at=POINT, --close-at=POINT,
-//   --close-after=MS (after it was let go). POINT: prepared, started, recorded, letgo, ended, judged
+//   --close-after=MS (after it was let go), --no-flush (its output isn't forced to the disk, nor what Windows would write with it). POINT: prepared, started, recorded, letgo, ended, judged
 #include "removal.h"
 #include "runner.h"
 
@@ -49,6 +49,7 @@ const QStringList kWhys{"RecordClosed", "MayStillRun", "NewerManager"};
 const QStringList kElevations{"Normal", "StartedElevated", "AlwaysElevated", "Unknown"};
 
 QFile g_out;
+bool g_flush = true;
 void say(const QString &line)
 {
     const QByteArray text = (QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss.zzz ")) + line + u'\n').toUtf8();
@@ -57,7 +58,7 @@ void say(const QString &line)
     if (!g_out.isOpen()) return;
     g_out.write(text);
     g_out.flush();
-    FlushFileBuffers(HANDLE(_get_osfhandle(g_out.handle())));             // a power cut may be next
+    if (g_flush) FlushFileBuffers(HANDLE(_get_osfhandle(g_out.handle())));             // a power cut may be next
 }
 
 class LabSystem : public System
@@ -185,6 +186,7 @@ int main(int argc, char **argv)
         g_out.setFileName(options[QStringLiteral("out")]);
         if (!g_out.open(QIODevice::WriteOnly | QIODevice::Append)) return 2;
     }
+    g_flush = !options.contains(QStringLiteral("no-flush"));
     LabSystem s(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/IceSuite Manager Lab"));
     s.crashAt = options.value(QStringLiteral("crash-at"));
     s.closeAt = options.value(QStringLiteral("close-at"));

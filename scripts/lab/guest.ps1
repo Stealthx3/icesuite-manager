@@ -15,6 +15,7 @@ $ErrorActionPreference = 'Stop'
 $root = 'C:\icesuite-manager-lab'
 $probe = "$root\kit\lab-probe.exe"; $installers = "$root\kit\installers"; $out = "$root\out"; $secret = "$root\secret"
 $accounts = 'icesuite-std', 'icesuite-adm'
+$ourMark = 'icesuite-manager lab visit'             # the accounts' description: only accounts with it are ever deleted
 $uninstall = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $failed = 0
 
@@ -70,11 +71,11 @@ function MyFolder([string]$app) { "$env:LOCALAPPDATA\Programs\$app" }
 function Listed([string]$app) { Test-Path "HKCU:\$uninstall\IceSuite.${app}_is1" }
 function WaitForPoint($run, [string]$point) { Until 60 { (ReadProbe $run) -match "reached $point" } }
 
-# The newest probe of another part that has let its program go.
+# Whether a probe of another part has let its program go.
 function OthersLetGo([string]$part, [string]$case) { OthersSaid $part $case 'reached letgo' }
 function OthersSaid([string]$part, [string]$case, [string]$pattern) {
-  $f = Get-ChildItem "$out\probe-$part-me-$case-*.txt" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
-  $f -and ((ReadProbe ([pscustomobject]@{ File = $f.FullName })) -match $pattern)
+  # in any of its files: a part may run several probes at once
+  [bool](Get-ChildItem "$out\probe-$part-me-$case-*.txt" -ErrorAction SilentlyContinue | Where-Object { (ReadProbe ([pscustomobject]@{ File = $_.FullName })) -match $pattern })
 }
 function DatThere([string]$app) { Test-Path "$(MyFolder $app)\unins000.dat" }
 # The standard account's list and programs can't be reached from here, so there the kill goes by time.
@@ -97,6 +98,12 @@ function Elevated([string]$as, [string]$file, [string[]]$arguments) {
   } finally { Unregister-ScheduledTask -TaskName 'icesuite-manager-lab' -Confirm:$false }
 }
 
+# Programs of this visit: from its folder, from the apps' and the manager's folders, of the two accounts, and uninstallers' second
+# programs in this account's TEMP.
+function OurPrograms {
+  $places = "$root\*", "$env:LOCALAPPDATA\IceSuite Manager Lab\*", '*\icesuite-live-*\*', 'C:\Users\icesuite-std*\*', 'C:\Users\icesuite-adm*\*', "$env:TEMP\*\_unins.tmp"
+  Get-Process | Where-Object { $p = $_; $p.Name -match '^installer-[0-9a-f]{8}' -or ($p.Path -and @($places | Where-Object { $p.Path -like $_ })) }
+}
 # What the visit could change, one line each: written down before its first change and compared at its end.
 function MachineState {
   $lines = @()
@@ -126,6 +133,8 @@ function MachineState {
   foreach ($a in $accounts) { if (Get-LocalUser $a -ErrorAction SilentlyContinue) { $lines += "account: $a" } }
   foreach ($p in @(Get-CimInstance Win32_UserProfile)) { $lines += "profile: $($p.LocalPath)" }
   foreach ($t in @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'icesuite-*' })) { $lines += "task: $($t.TaskName)" }
+  foreach ($t in @(Get-ChildItem $env:TEMP -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(is-.*\.tmp|_iu.*|icesuite-.*)$' })) { $lines += "temp: $($t.Name)" }
+  foreach ($p in @(OurPrograms)) { $lines += "running: $($p.Name)" }
   @($lines | ForEach-Object { $_ -replace '[\r\n]+', ' ' } | Sort-Object -Unique)
 }
 
@@ -166,7 +175,7 @@ switch ($Part) {
       [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
       $password = 'aA1-' + [Convert]::ToBase64String($bytes)
       [IO.File]::WriteAllText("$secret\$a", $password)
-      New-LocalUser $a -Password (ConvertTo-SecureString $password -AsPlainText -Force) -PasswordNeverExpires -Description 'icesuite-manager lab visit' | Out-Null
+      New-LocalUser $a -Password (ConvertTo-SecureString $password -AsPlainText -Force) -PasswordNeverExpires -Description $ourMark | Out-Null
     }
     Add-LocalGroupMember -SID S-1-5-32-545 -Member 'icesuite-std'
     Add-LocalGroupMember -SID S-1-5-32-544 -Member 'icesuite-adm'
@@ -177,6 +186,27 @@ switch ($Part) {
     Elevated 'me' "$installers\good-1.0.0.exe" @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
     if (-not (Listed $good)) { throw 'the app was not installed for this user' }
     Say 'ready'
+  }
+  'quiet' {
+    # Before a power cut: Windows isn't installing anything and doesn't wait for a restart. A cut then could break Windows itself.
+    $what = ''
+    foreach ($i in 1..60) {
+      $what = @(
+        if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { 'parts of Windows wait for a restart' }
+        if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { 'an update waits for a restart' }
+        if (Get-Process TiWorker -ErrorAction SilentlyContinue) { 'Windows is installing something' }
+        if ((New-Object -ComObject Microsoft.Update.Session).CreateUpdateInstaller().IsBusy) { 'Windows Update is installing' }
+      ) -join ', '
+      if (-not $what -or $what -match 'restart') { break }                  # a restart doesn't come by waiting
+      Start-Sleep 10
+    }
+    if ($what) { Say "REFUSED, no power cut: $what"; exit 1 }
+    Say 'Windows is quiet'
+  }
+  'after-cuts' {
+    $r = "$(Repair-Volume -DriveLetter $env:SystemDrive[0] -Scan)"
+    Say "the scan of drive C says: $r"
+    Check 'drive C has no errors after the power cuts' $r '^NoErrorsFound$'
   }
   'flush' {
     # Before a power cut: everything so far is on the disk, so that the cut hits only what the test does after this.
@@ -241,6 +271,7 @@ switch ($Part) {
       if (-not (Until 180 { OthersSaid 'run' $Case 'result Removed ' })) { throw 'it was never removed' }
       Start-Sleep -Milliseconds 1500
     }
+    if ($how -eq 'restart') { Say 'restarting Windows'; shutdown /r /t 0 /f }
     if ($how -eq 'signout') {
       logoff (Get-Process explorer | Where-Object { $_.SessionId -gt 0 } | Select-Object -First 1).SessionId
       Until 60 { -not (Get-Process explorer -ErrorAction SilentlyContinue) } | Out-Null
@@ -254,31 +285,46 @@ switch ($Part) {
   'cleanup' {
     if (-not (Test-Path "$root\state-before.txt")) { Write-Output 'FAIL no state from before the visit: nothing was removed, nothing can be compared'; exit 1 }
     $before = @([IO.File]::ReadAllLines("$root\state-before.txt"))
-    $left = @()
-    if (Test-Path "$root\drive.vhd") {
-      [IO.File]::WriteAllLines("$root\diskpart.txt", [string[]]("select vdisk file=`"$root\drive.vhd`"", 'detach vdisk'))
-      diskpart /s "$root\diskpart.txt" | Out-Null
+    # Each step by itself: one that fails is named and keeps none of the others from running.
+    $script:left = @()
+    function Step([string]$what, [scriptblock]$do) {
+      foreach ($i in 1..5) { try { & $do; return } catch { $why = "$_"; Start-Sleep 2 } }
+      $script:left += "$what ($why)"
     }
-    Get-Process | Where-Object { $_.Path -like "$root\*" -or $_.Name -match '^installer-[0-9a-f]{8}' } | Stop-Process -Force -ErrorAction SilentlyContinue
-    foreach ($app in $good, $slow, $many, $admin) { Uninstall $app }
-    Remove-Item "$env:LOCALAPPDATA\IceSuite Manager Lab" -Recurse -Force -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName 'icesuite-manager-lab' -Confirm:$false -ErrorAction SilentlyContinue
-    # what 'win desktop' couldn't tidy up when the session or the power went
-    foreach ($t in @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'icesuite-desktop-*' -and "$($_.State)" -eq 'Ready' -and $before -notcontains "task: $($_.TaskName)" })) {
-      Unregister-ScheduledTask -TaskName $t.TaskName -Confirm:$false
-      Remove-Item (Join-Path ([IO.Path]::GetTempPath()) $t.TaskName) -Recurse -Force -ErrorAction SilentlyContinue
+    Step 'programs still running' {
+      foreach ($p in @(OurPrograms)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+      Start-Sleep 1
+      if (@(OurPrograms)) { throw "$(@(OurPrograms).Name -join ', ')" }
     }
+    # first what would matter most if it stayed: an administrator account and its password
+    Step 'the task with the other account' { Get-ScheduledTask | Where-Object { $_.TaskName -eq 'icesuite-manager-lab' } | Unregister-ScheduledTask -Confirm:$false }
     foreach ($a in $accounts) {
       $user = Get-LocalUser $a -ErrorAction SilentlyContinue
       if (-not $user) { continue }
-      foreach ($i in 1..10) {
-        try { Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID)'" | Remove-CimInstance; break } catch { Start-Sleep 2 }
-      }
-      if (Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID)'") { $left += "the profile of $a" }
-      Remove-LocalUser $a
+      if ($user.Description -ne $ourMark) { $script:left += "the account $a isn't ours: left alone"; continue }
+      Step "the account $a" { Disable-LocalUser $a }
+      Step "the profile of $a" { Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID)'" | Remove-CimInstance }
+      Step "the account $a" { if (Get-LocalUser $a -ErrorAction SilentlyContinue) { Remove-LocalUser $a } }
     }
-    Remove-Item $secret -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+    Step 'the passwords' { if (Test-Path $secret) { Remove-Item $secret -Recurse -Force } }
+    Step 'the second drive' {
+      if (Test-Path "$root\drive.vhd") {
+        [IO.File]::WriteAllLines("$root\diskpart.txt", [string[]]("select vdisk file=`"$root\drive.vhd`"", 'detach vdisk'))
+        diskpart /s "$root\diskpart.txt" | Out-Null                         # fails when it is detached already
+        if (Test-Path 'R:\') { throw 'still attached' }
+      }
+    }
+    foreach ($app in $good, $slow, $many, $admin) { Step "the app $app" { Uninstall $app } }
+    Step "the manager's own folder" { $d = "$env:LOCALAPPDATA\IceSuite Manager Lab"; if (Test-Path $d) { Remove-Item $d -Recurse -Force } }
+    # what 'win desktop' couldn't tidy up when the session or the power went
+    Step "'win desktop' tasks" {
+      foreach ($t in @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'icesuite-desktop-*' -and "$($_.State)" -eq 'Ready' -and $before -notcontains "task: $($_.TaskName)" })) {
+        Unregister-ScheduledTask -TaskName $t.TaskName -Confirm:$false
+        Remove-Item (Join-Path ([IO.Path]::GetTempPath()) $t.TaskName) -Recurse -Force -ErrorAction SilentlyContinue
+      }
+    }
+    Step 'the folder of the visit' { if (Test-Path $root) { Remove-Item $root -Recurse -Force } }
+    $left = $script:left
     # The end is the comparison with the state from before, not the list of what was removed.
     $after = @(MachineState)
     $report = @($left | ForEach-Object { "FAIL could not be removed: $_" })
@@ -385,10 +431,12 @@ switch ($Part) {
   }
   'run' {
     # Started, then the sign-out, the restart or the power cut comes. Case: as for halfway
+    # What the probe writes to the disk for good could take the removal's own changes with it, and a real manager doesn't do that.
+    $quietly = if ($Case -like 'power-*') { @('--no-flush') } else { @() }
     if ($Case -like '*-remove-*') {
-      Remove $many | Out-Null
+      Remove $many $quietly | Out-Null
       if ($Case -like '*-done') { Start-Sleep 30 }
-    } else { Install slow $slow 1.0.0 | Out-Null }
+    } else { Install slow $slow 1.0.0 $quietly | Out-Null }
     Say 'MISSED: it ended before anything happened'
   }
   'after' {
@@ -397,6 +445,9 @@ switch ($Part) {
     $app = if ($removing) { $many } else { $slow }
     $found = State $app
     $t = Recover
+    if ($Case -like '*-remove-files' -and $t -match 'result (Removed|RemovedFilesLeft) |nothing to recover') {
+      $script:failed++; Say 'MISSED: the removal was over before the interruption came, so this says nothing about it'
+    }
     Check 'nothing is unresolved' "$($t -notmatch 'unresolved')" 'True'
     if ($Case -like '*-done') {
       # "Removed" was said: is it still true? This decides about RegFlushKey.

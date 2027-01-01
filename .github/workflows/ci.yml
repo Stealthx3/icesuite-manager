@@ -79,11 +79,12 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q /DName=many /DVersion=1.0.0 /DApp=icesuite-live-many /DPrivileges=lowest /DOverride=1 /DSleep=0 `
             "/DMany=$many" "/DOut=$kit\installers" "/DApp1=$env:SystemRoot\System32\ping.exe" tests\installers\test-app.iss
           if ($LASTEXITCODE) { throw "iscc failed" }
+          Set-Content "$kit\commit.txt" "${{ github.event.pull_request.head.sha || github.sha }}"
           Compress-Archive "$kit\*" lab-kit.zip
           function Part { powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 @args; if ($LASTEXITCODE) { throw "$args failed" } }
           Part -Part setup -Kit (Resolve-Path lab-kit.zip).Path
           # a real standard account: the one place on this runner where the manager isn't an administrator
-          try { Part -Part flush; Part -Part normal -Who standard } finally { Part -Part cleanup -Kit "$env:RUNNER_TEMP\compared" }
+          try { Part -Part flush; Part -Part after-cuts; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 -Part quiet; Part -Part normal -Who standard } finally { Part -Part cleanup -Kit "$env:RUNNER_TEMP\compared" }
           # the comparison at the end must see what it is there for: one thing of each kind is left behind on purpose
           Part -Part setup -Kit (Resolve-Path lab-kit.zip).Path
           $version = "HKCU:\Software\Microsoft\Windows\CurrentVersion"
@@ -93,12 +94,22 @@ jobs:
           $folder = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\left-behind"
           [IO.File]::WriteAllText("$folder\a.txt", "x")
           & "$kit\lab-probe.exe" mark "$folder\a.txt"
+          # an account that isn't ours any more is left alone, and a folder that can't be deleted keeps nothing else from going
+          Set-LocalUser icesuite-std -Description "someone's"
+          $held = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\icesuite-live-slow"
+          $lock = [IO.File]::Open("$held\held.txt", "Create", "Write", "None")
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 -Part cleanup -Kit "$env:RUNNER_TEMP\differs"
-          if ($LASTEXITCODE -ne 1) { throw "the comparison saw no difference" }
+          $code = $LASTEXITCODE; $lock.Close()
+          if ($code -ne 1) { throw "the comparison saw no difference" }
           $seen = Get-Content "$env:RUNNER_TEMP\differs\comparison.txt"
           foreach ($kind in "entry", "Run", "folder", "planned") {
             if (-not ($seen -match "^FAIL new since before the visit: ${kind}: .*left-behind")) { throw "the comparison missed: $kind" }
           }
+          foreach ($line in "could not be removed: the app icesuite-live-slow", "could not be removed: the account icesuite-std isn't ours") {
+            if (-not ($seen -match [regex]::Escape($line))) { throw "not named: $line" }
+          }
+          if (-not (Get-LocalUser icesuite-std -ErrorAction SilentlyContinue)) { throw "someone else's account was deleted" }
+          if ((Get-LocalUser icesuite-adm -ErrorAction SilentlyContinue) -or (Test-Path C:\icesuite-manager-lab\secret)) { throw "the administrator account or the passwords stayed" }
           $global:LASTEXITCODE = 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

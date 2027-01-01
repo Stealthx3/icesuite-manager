@@ -10,16 +10,29 @@ scripts/lab-visit.sh lab-kit.zip ./out
 `lab-kit.zip` is an artifact of this commit's CI run: `gh run download RUN_ID -n lab-kit`. Nothing is built in the guest. It
 holds `lab-probe` (the core with nothing replaced, `tests/lab_probe.cpp`; never shipped) and the made-up installers.
 
-**Needs:** icesuite-lab with `win visit` (its #42) beside this checkout, and `win autologon on`, because Windows is started
-several times. Single parts: name them at the end.
+**Needs:** icesuite-lab with `win visit` (its #42) beside this checkout (or named by `ICESUITE_LAB`), and a cold copy of the guest
+in its pool, made by icesuite-lab's session: disk, firmware and TPM state. The script only looks whether there is a file called
+`<guest>*copy*` (`LAB_COPY` names another), logs it, and refuses without it. It can't tell whether the copy is complete. Single parts:
+name them at the end.
+
+**If the script is killed,** the guest stays on with the test accounts in it. This does the last visit alone:
+
+```bash
+scripts/lab-visit.sh --clean-up ./out-clean-up
+```
 
 ## How it runs
 1. **First visit** (`win visit --keep`): before it changes anything, writes down the guest's state: IceSuite's uninstall entries,
    the app folders, the planned deletions, the Run and RunOnce keys, our accounts, the profiles, our tasks. Then unpacks the kit to `C:\icesuite-manager-lab` and makes two accounts there.
-2. **The parts**, by `win desktop` (the signed-in account, ordinary rights) and `win ssh` (administrator rights).
-3. **Last visit:** brings the results home, removes the apps, both accounts with their profiles, and the folder, **compares the
+2. **Automatic sign-in** is turned on if it was off, because Windows is started several times, and off again at the end.
+3. **The parts**, by `win desktop` (the signed-in account, ordinary rights) and `win ssh` (administrator rights).
+4. **Last visit:** brings the results home, removes both accounts with their profiles and passwords, then the apps and the folder, each
+   step on its own, **compares the
    guest with the state from before**, and shuts it down. It comes after a failure or Ctrl+C too. Without that first state it
-   removes nothing and says so.
+   removes nothing and says so. Only accounts with our description are deleted.
+
+**The guest may become someone else's.** Before every part, restart and power cut the script checks that it is still kept for us, and
+stops otherwise. Only one `lab-visit.sh` can run at a time. Ctrl+C doesn't interrupt the first or the last visit.
 
 | Part | What it shows | Review's point |
 | --- | --- | --- |
@@ -44,9 +57,18 @@ several times. Single parts: name them at the end.
 - **Not P1's gate:** the sample apps have to be on the test channel first.
 
 ## Before a power cut
+If Windows is installing something for longer than ten minutes, or waits for a restart, the power isn't cut. After the last cut,
+drive C is scanned (`Repair-Volume -Scan`) and icesuite-lab's `win check` builds with every toolchain; both are reported.
+
 Everything the test isn't about is done first and flushed to the disk (the registry, then the whole drive); if that fails, the
 power isn't cut. Nothing is flushed after the run has started, because that would save the very changes whose loss is being
 tested. So a cut can still cost the last lines of the guest's own results; `lab-visit.log` on the host has the steps' messages.
+
+## What a cut here can't show
+- **`virsh reset` is milder than a real power cut:** what Windows has handed to its disk is kept, because the host still has it.
+- **So after "Removed", trust only the answer about Windows' entry** (it decides about `RegFlushKey`), not "the record is gone" or "the
+  files are gone". The probe forces none of its output to the disk in these cases, because that could save the removal's own
+  changes with it.
 
 ## Reading the results
 `out/end/results/comparison.txt`: each FAIL is a difference from before the visit, and fails the visit. Windows and its own apps
@@ -55,5 +77,5 @@ NOTE: a start of Windows carries those out. The states are `begin/results/state-
 They hold account names and paths: nothing from them goes into the repository.
 
 `out/end/results/results.txt` has a PASS or FAIL for every check and a FINDING where the answer isn't known beforehand.
-`MISSED` means that an install or removal was over before the cut came: run that part again. CI runs `normal` for a standard
+`MISSED` means that an install or removal was over before the interruption came. It counts as a failure: run that part again. CI runs `normal` for a standard
 account on GitHub's runner, and the host script against a made-up lab (`tests/lab-visit/`).

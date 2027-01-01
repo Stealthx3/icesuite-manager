@@ -384,7 +384,7 @@ Remains System::remains(const QString &uninstaller) const
     bool empty = false;
     r.folder = there(folderOf(uninstaller), nullptr);
     r.exe = there(uninstaller, nullptr);
-    r.dat = there(uninstaller.chopped(4) + QStringLiteral(".dat"), &empty) && (!empty || qEnvironmentVariableIntValue("TAKE_OUT") == 6);
+    r.dat = there(uninstaller.chopped(4) + QStringLiteral(".dat"), &empty) && !empty;
     // a drive that isn't there looks the same as a deleted folder
     if (!r.folder && !there(uninstaller.left(3), nullptr)) r.known = false;
     return r;

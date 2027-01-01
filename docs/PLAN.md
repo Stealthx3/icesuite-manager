@@ -39,6 +39,7 @@ This file tracks it as checkboxes. Dates are forecasts; work starts when its dep
 - [ ] Gate: the pipeline's sample Qt and Compose apps install, update and uninstall, per user and per machine, in the
       Windows guest; a wrong checksum and a wrong publisher are both refused. Evidence in `docs/gates/P1.md`
       **Owner, 31 Dec (row 2m): yes.** The samples are unsigned, so the half for all users shows the refusal for now
+      **Open, not failed:** it waits for a Windows feed on the test channel, and that publish is the owner's
 - [ ] After the gate: the real install for all users, tested once signed samples or signed feeds exist (owner, row 2m)
 - [ ] Signing of the app list, method agreed by the owner (31 Dec, row 2n): one ECDSA P-256 signature over the whole list,
       checked by Windows itself, one key and a spare for each channel. The owner makes the keys later in their own sitting;

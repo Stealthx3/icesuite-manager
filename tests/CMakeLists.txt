@@ -17,4 +17,8 @@ icesuite_test(tst_verifier)
 icesuite_test(tst_inventory)
 if(WIN32)
     icesuite_test(tst_runner)
+    # for the lab visit only (docs/LAB-VISIT.md); CI packs it, the product never holds it
+    qt_add_executable(lab-probe lab_probe.cpp)
+    set_target_properties(lab-probe PROPERTIES WIN32_EXECUTABLE FALSE)
+    target_link_libraries(lab-probe PRIVATE icesuite_core)
 endif()

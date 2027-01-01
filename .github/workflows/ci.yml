@@ -13,7 +13,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       QT_VERSION: "6.8.3"
     steps:
@@ -63,6 +63,85 @@ jobs:
           if ($code) { throw "tests failed" }
           $skipped = Select-String -Path build\test-results\*.txt -Pattern "^SKIP"
           if ($skipped) { throw "tests were skipped: $($skipped.Line -join '; ')" }
+      - name: Lab kit, and the part of the lab visit that works here (docs/LAB-VISIT.md)
+        shell: powershell   # the guest's own version
+        run: |
+          $ErrorActionPreference = "Stop"
+          $kit = Join-Path $env:RUNNER_TEMP "kit"
+          New-Item -ItemType Directory -Force "$kit\installers" | Out-Null
+          Copy-Item (Get-ChildItem build -Recurse -Filter lab-probe.exe | Select-Object -First 1).FullName $kit
+          & "$env:QT_ROOT\bin\windeployqt.exe" --release --no-translations "$kit\lab-probe.exe" | Out-Null
+          if ($LASTEXITCODE) { throw "windeployqt failed" }
+          Copy-Item "$env:ICESUITE_TEST_INSTALLERS\*.exe" "$kit\installers"
+          # larger than the unit tests', so that there is time to cut the power; under the 20,000 files up to which an open app can be told
+          $many = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP "more")
+          foreach ($n in 1..15000) { [IO.File]::WriteAllText("$many\$n.txt", "x") }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q /DName=many /DVersion=1.0.0 /DApp=icesuite-live-many /DPrivileges=lowest /DOverride=1 /DSleep=0 `
+            "/DMany=$many" "/DOut=$kit\installers" "/DApp1=$env:SystemRoot\System32\ping.exe" tests\installers\test-app.iss
+          if ($LASTEXITCODE) { throw "iscc failed" }
+          Set-Content "$kit\commit.txt" "${{ github.event.pull_request.head.sha || github.sha }}"
+          Compress-Archive "$kit\*" lab-kit.zip
+          function Part { powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 @args; if ($LASTEXITCODE) { throw "$args failed" } }
+          Part -Part setup -Kit (Resolve-Path lab-kit.zip).Path
+          # a real standard account: the one place on this runner where the manager isn't an administrator
+          try { Part -Part flush; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 -Part quiet -Case once; Part -Part normal -Who standard } finally { Part -Part cleanup -Kit "$env:RUNNER_TEMP\compared" }
+          if (Test-Path C:\icesuite-manager-lab) { throw "the folder of the visit stayed" }
+          # the comparison at the end must see what it is there for: one thing of each kind is left behind on purpose
+          $winlogon = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
+          Set-ItemProperty $winlogon AutoAdminLogon "0"
+          Part -Part setup -Kit (Resolve-Path lab-kit.zip).Path
+          # as after a kill: automatic sign-in still on (icesuite-lab's own script is played), a step of the visit and a task still running
+          Set-ItemProperty $winlogon AutoAdminLogon "1"
+          New-Item -ItemType Directory -Force C:\icesuite-lab | Out-Null
+          Set-Content C:\icesuite-lab\autologon.ps1 "if (`$args[0] -eq 'off') { Set-ItemProperty '$winlogon' AutoAdminLogon '0' }; exit 0"
+          $step = Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -File C:\icesuite-manager-lab\guest.ps1 -Part halfway -Case signout-remove-files" -PassThru
+          Register-ScheduledTask icesuite-desktop-left -User SYSTEM -Action (New-ScheduledTaskAction -Execute ping.exe -Argument "-n 900 127.0.0.1") | Out-Null
+          Start-ScheduledTask icesuite-desktop-left
+          # a profile for the standard account
+          $secret = ConvertTo-SecureString ([IO.File]::ReadAllText("C:\icesuite-manager-lab\secret\icesuite-std")) -AsPlainText -Force
+          $std = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\icesuite-std", $secret)
+          Start-Process cmd.exe "/c exit" -Credential $std -LoadUserProfile -WorkingDirectory C:\
+          $sid = (Get-LocalUser icesuite-std).SID.Value
+          $version = "HKCU:\Software\Microsoft\Windows\CurrentVersion"
+          New-Item -Force "$version\Uninstall\IceSuite.left-behind_is1" | Out-Null
+          if (-not (Test-Path "$version\Run")) { New-Item "$version\Run" | Out-Null }
+          Set-ItemProperty "$version\Run" left-behind x
+          $folder = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\left-behind"
+          [IO.File]::WriteAllText("$folder\a.txt", "x")
+          & "$kit\lab-probe.exe" mark "$folder\a.txt"
+          # an account that isn't ours any more is left alone, and a folder that can't be deleted keeps nothing else from going
+          Set-LocalUser icesuite-std -Description "someone's"
+          $held = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\icesuite-live-slow"
+          $lock = [IO.File]::Open("$held\held.txt", "Create", "Write", "None")
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 -Part cleanup -Kit "$env:RUNNER_TEMP\differs"
+          $code = $LASTEXITCODE; $lock.Close()
+          if ($code -ne 1) { throw "the comparison saw no difference" }
+          $seen = Get-Content "$env:RUNNER_TEMP\differs\comparison.txt"
+          foreach ($kind in "entry", "Run", "folder", "planned") {
+            if (-not ($seen -match "^FAIL new since before the visit: ${kind}: .*left-behind")) { throw "the comparison missed: $kind" }
+          }
+          foreach ($line in "could not be removed: the app icesuite-live-slow", "could not be removed: the account icesuite-std isn't ours") {
+            if (-not ($seen -match [regex]::Escape($line))) { throw "not named: $line" }
+          }
+          if (-not (Get-LocalUser icesuite-std -ErrorAction SilentlyContinue)) { throw "someone else's account was deleted" }
+          if ((Get-LocalUser icesuite-adm -ErrorAction SilentlyContinue) -or (Test-Path C:\icesuite-manager-lab\secret)) { throw "the administrator account or the passwords stayed" }
+          if (-not $step.HasExited) { throw "a step of the visit still runs" }
+          if (Get-ScheduledTask icesuite-desktop-left -ErrorAction SilentlyContinue) { throw "a running task stayed" }
+          if ((Get-ItemProperty $winlogon).AutoAdminLogon -ne "0") { throw "automatic sign-in stayed on" }
+          # a second clean-up finds its state again, and the profile of an account that is gone by now
+          if (-not (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'")) { throw "there is no profile to delete" }
+          Remove-LocalUser icesuite-std
+          Remove-Item "$version\Uninstall\IceSuite.left-behind_is1"; Remove-ItemProperty "$version\Run" left-behind; Remove-Item $folder -Recurse
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 -Part cleanup -Kit "$env:RUNNER_TEMP\again"
+          $seen = @(Get-Content "$env:RUNNER_TEMP\again\comparison.txt") -match "^FAIL"
+          if (@($seen | Where-Object { $_ -notmatch "left-behind" })) { throw "the second clean-up left something: $seen" }      # the planned deletion stays
+          if (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'") { throw "the profile stayed" }
+          if (Test-Path C:\icesuite-manager-lab) { throw "the folder of the visit stayed" }
+          $global:LASTEXITCODE = 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lab-kit
+          path: lab-kit.zip
       - name: Deploy
         shell: pwsh
         run: |
@@ -93,3 +172,11 @@ jobs:
         with:
           name: icesuite-manager-windows-x64
           path: dist/
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: shellcheck scripts/*.sh tests/lab-visit/*.sh
+      - if: ${{ !cancelled() }}
+        run: bash tests/lab-visit/test.sh

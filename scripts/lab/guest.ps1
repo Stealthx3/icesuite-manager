@@ -206,7 +206,7 @@ switch ($Part) {
       if (-not $what -or $what -match 'restart') { break }                  # a restart doesn't come by waiting
       if ($Case -ne 'once') { Start-Sleep 10 }
     }
-    if ($what) { Say "REFUSED, no power cut: $what"; exit 1 }
+    if ($what) { Say "$(if ($Case -eq 'once') { 'NOTE' } else { 'REFUSED, no power cut' }): $what"; exit 1 }
     Say 'Windows is quiet'
   }
   'after-cuts' {

@@ -18,6 +18,9 @@ holds `lab-probe` (the core with nothing replaced, `tests/lab_probe.cpp`; never 
 
 Single parts: name them at the end. The first time, run `normal` alone.
 
+**On the day, before the visit:** `win autologon on` for good, which the owner has agreed to for this guest. Then automatic
+sign-in was on before, and the visit never touches it. Take the kit from `main`'s CI run, and the script from the same commit.
+
 **If the script is killed, or couldn't remove everything,** the guest may stay on with the test accounts in it. This does the
 last visit alone, and can be repeated:
 
@@ -39,6 +42,8 @@ still waits and would start the guest later: `lab-visit.log` has the command tha
 2. **Automatic sign-in** is turned on if it was off, because Windows is started several times, and off again at the end. After a
    kill the clean-up does that. If this visit didn't turn it on, it stays as it is: on before means on afterwards, and so
    does on by somebody else meanwhile (a NOTE in the comparison).
+   Before the first part the visit asks whether Windows is installing something or waits for a restart, and says so in the log. It
+   goes on either way; only a power cut is refused then.
 3. **The parts**, by `win desktop` (the signed-in account, ordinary rights) and `win ssh` (administrator rights). Each step has a
    time limit.
 4. **Last visit** (with the first one's token): brings the results home, stops a step that still runs, removes both accounts with

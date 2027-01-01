@@ -274,4 +274,6 @@ fi
 trap 'failed=1; exit 1' INT TERM HUP
 [[ -z $asked ]] || { failed=1; exit 1; }
 sign_in || exit 1
+# Restarting and shutting down may then install them. Only said: whether that matters is for the person who reads the log
+ssh_part quiet once || say "NOTE: Windows may have updates waiting (the line above says which), or couldn't be asked. Going on"
 for p in "${parts[@]}"; do say "== $p"; still_ours; "part_$p"; done

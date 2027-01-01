@@ -11,6 +11,7 @@
 #include <QNetworkAccessManager>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlProperty>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -214,12 +215,14 @@ private slots:
             w.work.clear();
             QVERIFY2(w.tabTo(asks), qPrintable(w.focus()));
             w.key(yes);
-            QTRY_COMPARE(w.focus(), text);               // the question is read first, not answered
+            const bool careful = yes == Qt::Key_Space;   // removing: the keyboard starts on the no
+            QTRY_COMPARE(w.focus(), careful ? QStringLiteral("message-") + kApp : text);       // the question comes first, not its answer
             w.key(Qt::Key_Return);
             w.key(Qt::Key_Space);
             QVERIFY(w.work.calls().isEmpty());
             QVERIFY(w.settled(start));
-            w.key(Qt::Key_Tab);
+            if (careful) QTRY_COMPARE(w.focus(), close);
+            w.key(careful ? Qt::Key_Backtab : Qt::Key_Tab);
             QCOMPARE(w.focus(), start);
             w.key(yes);
             QTRY_VERIFY(w.work.calls().join(u'\n').contains(did));
@@ -235,6 +238,43 @@ private slots:
             QCOMPARE(w.focus(), action);                 // and on from there
         }
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join(u'\n')));
+    }
+
+    void aRiskyQuestionStartsOnTheNo()
+    {
+        Shown w;
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        QVERIFY(w.activate());
+        QAccessible::setActive(true);
+        const auto before = QAccessible::installUpdateHandler(listen);
+        announced.clear();
+        w.actions.askRemove(kApp);
+        const bool there = QTest::qWaitFor([&] { return w.focus() == choice(Choice::Dismiss); });
+        const QString heard = announced.join(u'\n');
+        QAccessible::installUpdateHandler(before);
+        QVERIFY2(there, qPrintable(w.focus()));
+        QVERIFY2(heard.contains(QStringLiteral("Remove IceSuite Hello Qt")), qPrintable(heard));       // or nobody would know what the no is for
+        const auto *edge = w.button(choice(Choice::Dismiss))->property("background").value<QQuickItem *>();
+        QVERIFY(edge && QQmlProperty(edge, QStringLiteral("border.width")).read().toInt() >= 2);      // and it can be seen
+        w.key(Qt::Key_Return);
+        QTRY_VERIFY(w.actions.message(kApp).isEmpty());
+        QVERIFY(w.work.calls().isEmpty());
+    }
+
+    void anErrorIsMoreThanAColour()
+    {
+        Shown w;
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        QCOMPARE(w.label(QStringLiteral("status")), QStringLiteral("2 apps on the channel"));
+        w.work.installs = [](const InstallRequest &r, const std::function<void()> &) -> Work::Done { return Outcome{Result::Failed, r.app, r.release.version, 5}; };
+        w.actions.askInstall(kApp);
+        QVERIFY(!w.button(QStringLiteral("error-") + kApp));
+        w.actions.choose(kApp, w.actions.number(kApp), int(Choice::Start));
+        QTRY_VERIFY(w.button(choice(Choice::TryAgain)));
+        QCOMPARE(w.label(QStringLiteral("error-") + kApp), QStringLiteral("Error"));
+        QAccessibleInterface *i = QAccessible::queryAccessibleInterface(w.button(QStringLiteral("text-") + kApp));
+        QVERIFY(i);
+        QVERIFY2(i->text(QAccessible::Name).startsWith(QStringLiteral("Error: The install of")), qPrintable(i->text(QAccessible::Name)));
     }
 
     void aButtonThatHasJustMovedIgnoresKeys()

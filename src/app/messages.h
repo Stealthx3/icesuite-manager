@@ -31,6 +31,8 @@ struct Message {
     QString text;
     QString folder;                    // where old files may still be. Never in the text, never in a report
     QList<Offer> offers;
+    bool isError = false;              // something went wrong; not a question, and not something to wait for
+    bool isCareful = false;            // the keyboard starts on the no
     bool isEmpty() const { return text.isEmpty(); }
 };
 

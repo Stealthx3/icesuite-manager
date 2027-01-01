@@ -659,6 +659,18 @@ private slots:
         QVERIFY(offers(w.message(), Choice::OpenFolder));
     }
 
+    void errorsAreMarkedAndRiskyQuestionsAreCareful()
+    {
+        const Situation at{QStringLiteral("Live Test"), false, true, 0, false, QStringLiteral("1.0.0")};
+        for (const Refusal why : {Refusal::CheckFailed, Refusal::NotStarted, Refusal::StartedElevated, Refusal::FolderFailed, Refusal::Unfinished}) QVERIFY2(about(no(why), at).isError, qPrintable(about(no(why), at).text));
+        for (const Refusal why : {Refusal::AppIsOpen, Refusal::Busy, Refusal::Older, Refusal::CantTellIfOpen, Refusal::RestartFirst}) QVERIFY2(!about(no(why), at).isError, qPrintable(about(no(why), at).text));
+        for (const Result r : {Result::Failed, Result::NotInstalled, Result::CantCheck, Result::NotRemoved, Result::EntryLeft, Result::InstalledForAllUsers}) QVERIFY(about(outcome(r), at).isError);
+        for (const Result r : {Result::Installed, Result::Removed, Result::Interrupted, Result::RestartFirst, Result::KeepOrRemove}) QVERIFY(!about(outcome(r), at).isError);
+        QVERIFY(cantDownload(kApp, kApp).isError);
+        QVERIFY(about(no(Refusal::Older), at).isCareful && askToRemove(kApp, {}).isCareful);
+        QVERIFY(!askToInstall(Install::New, kApp, QStringLiteral("1.0.0"), {}, false).isCareful);
+    }
+
     void onlyAnUnsignedAppIsCalledThat()
     {
         QVERIFY(askToInstall(Install::New, kApp, QStringLiteral("1.0.0"), {}, false).text.contains(QStringLiteral("isn't signed yet")));

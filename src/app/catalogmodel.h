@@ -3,6 +3,8 @@
 
 #include "feedclient.h"
 #include "inventory.h"
+#include "messages.h"
+#include "runner.h"
 
 #include <QAbstractListModel>
 
@@ -15,7 +17,9 @@ class CatalogModel : public QAbstractListModel
     // Non-empty when the channel's source was overridden: shown in a banner for as long as the window is open.
     Q_PROPERTY(QString sourceNotice READ sourceNotice CONSTANT)
 public:
-    enum Role { AppRole = Qt::UserRole + 1, NameRole, SummaryRole, VersionRole, InstallableRole, NoteRole, InstalledRole };
+    enum Role { AppRole = Qt::UserRole + 1, NameRole, SummaryRole, VersionRole, InstallableRole, NoteRole, InstalledRole,
+                ActionRole,        // what the row's button does: "install", "update", "repair" or nothing
+                RemovableRole };
 
     explicit CatalogModel(icesuite::FeedClient *client, QObject *parent = nullptr);
 
@@ -30,6 +34,11 @@ public:
 
     Q_INVOKABLE void refresh();
     icesuite::Inventory installed(const QString &app) const { return m_installed.value(app); }
+    void lookAgain(const QString &app);          // what is installed of this one
+    QString nameOf(const QString &app) const;    // the id when the channel doesn't know it
+    Listing listing(const QString &app) const;
+    // To install for this user: `version` if the channel still has it, otherwise the newest; nothing when none can be.
+    std::optional<icesuite::InstallRequest> requestFor(const QString &app, const QString &version) const;
 
 signals:
     void busyChanged();
@@ -38,6 +47,7 @@ signals:
 private:
     void setStatus(const QString &s);
     void readInstalled(const QString &app);
+    QString actionFor(const QString &app) const;
     QString installedText(const QString &app, const QString &offeredVersion) const;
     icesuite::FeedClient *m_client;
     QString m_status;

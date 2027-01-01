@@ -1182,7 +1182,11 @@ private slots:
             QVERIFY(real.findProcess(id, start, m_dir.path()) == nullptr); // a program, but not from our folder
             QVERIFY(s.process->wait(200) == InstallerProcess::Wait::StillRunning);
         }
-        QTRY_VERIFY(!real.findProcess(id, start, windows) || real.findProcess(id, start, windows)->wait(0) == InstallerProcess::Wait::Ended);
+        const auto ended = [&] {                                          // looked up once: it may be gone at the next call
+            const auto p = real.findProcess(id, start, windows);
+            return !p || p->wait(0) == InstallerProcess::Wait::Ended;
+        };
+        QTRY_VERIFY(ended());
         QVERIFY(!QFile::exists(out));                                     // it never ran
         auto s = real.startPaused(cmd, args, m_dir.path());
         QVERIFY2(s.process, qPrintable(s.error));
@@ -1417,6 +1421,10 @@ private slots:
         QVERIFY(s.runFolders().isEmpty());
         QCOMPARE(s.recordedApps().size(), qsizetype(recordStays ? 1 : 0));
         QCOMPARE(o.removalWaits, o.result == Result::RemovalUnfinished);
+        QVERIFY(!o.forEveryone);
+        // where files may be left, for the window; not when the app is listed there, or nothing is left
+        const bool named = (o.result == Result::RemovedFilesLeft || o.result == Result::RemovalUnfinished);
+        QCOMPARE(o.oldFolder.endsWith(QFileInfo(folder).fileName()), named);
         if (!recordStays) QVERIFY(s.lockedWhenRecordWent);
     }
 
@@ -1484,7 +1492,7 @@ private slots:
         if (result >= 0) {
             QCOMPARE(int(refusal(prepareRemoval(next, {kApp})).value()), int(Refusal::Unfinished));
             QCOMPARE(int(refusal(prepare(next, requestFor(m_download, QStringLiteral("1.0.0")))).value()), int(Refusal::Unfinished));
-            QVERIFY(!forgetRemoval(next, kApp));
+            QVERIFY(forgetRemoval(next, kApp));
         }
         const auto outcomes = recover(next).outcomes;
         QCOMPARE(outcomes.size(), size_t(result >= 0 ? 1 : 0));
@@ -1592,8 +1600,8 @@ private slots:
         r.personWantsRepair = false;
         QCOMPARE(int(refusal(prepare(s, r)).value_or(Refusal::Busy)), int(Refusal::AppIsBack));
         const QByteArray record = s.readRecord(kApp).bytes;
-        QVERIFY(forgetRemoval(s, kApp));                                  // kept
-        QVERIFY(!forgetRemoval(s, kApp));
+        QVERIFY(!forgetRemoval(s, kApp));                                  // kept
+        QVERIFY(forgetRemoval(s, kApp));
         QVERIFY(!refusal(prepare(s, r)));
         QVERIFY(s.saveRecord(kApp, record));                              // or not answered: once more at the next start
         const auto outcomes = recover(s).outcomes;
@@ -1608,6 +1616,20 @@ private slots:
         const auto elsewhere = recover(s).outcomes;
         QCOMPARE(int(elsewhere.at(0).result), int(Result::KeepOrRemove));
         QVERIFY(elsewhere.at(0).oldFolder.endsWith(QFileInfo(folder).fileName()));
+    }
+
+    void whyItCantBeForgotten()
+    {
+        World w;
+        TestSystem s(data(), w);
+        QCOMPARE(int(forgetRemoval(s, kApp).value().why), int(Refusal::Unfinished));        // nothing that could be forgotten
+        {
+            TestSystem other(data(), w);
+            const auto lock = other.lockApp(kApp);
+            QCOMPARE(int(forgetRemoval(s, kApp).value().why), int(Refusal::Busy));
+        }
+        s.answer = Elevation::StartedElevated;
+        QCOMPARE(int(forgetRemoval(s, kApp).value().why), int(Refusal::StartedElevated));
     }
 
     void whatCantBeCheckedCanBeLookedAtAgain()
@@ -1632,7 +1654,7 @@ private slots:
         w.installs = [&](World &x) { x.entries.error = QStringLiteral("no"); };
         TestSystem s(data(), w);
         QCOMPARE(removed(s), ::result(Result::CantCheck));
-        QVERIFY(forgetRemoval(s, kApp));
+        QVERIFY(!forgetRemoval(s, kApp));
         QVERIFY(s.recordedApps().isEmpty());
     }
 
@@ -1707,8 +1729,37 @@ private slots:
         QVERIFY(!outcomes[0].removalWaits);
         QVERIFY(s.recordedApps().isEmpty());
         QVERIFY(s.saveRecord(kApp, record));                              // also without a new start of the manager
-        QVERIFY(!refusal(prepare(s, requestFor(m_download, QStringLiteral("1.0.0")))));
-        QVERIFY(s.recordedApps().isEmpty());
+        {
+            auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+            QVERIFY(!refusal(p));
+        }
+        QCOMPARE(s.readRecord(kApp).bytes, record);                       // the person didn't go on: still known
+        for (const auto point : {System::Point::Started, System::Point::Recorded}) {
+            TestSystem closing(data(), w);
+            closing.stopAt = point;
+            auto p = prepare(closing, requestFor(m_download, QStringLiteral("1.0.0")));
+            QVERIFY(!refusal(p));
+            QCOMPARE(int(refusal(run(closing, std::move(std::get<PreparedInstall>(p)))).value_or(Refusal::Busy)), int(Refusal::Closing));
+            QCOMPARE(closing.readRecord(kApp).bytes, record);
+        }
+        w.installs = [&](World &x) { x.exitCode = 0; x.entries.entries = {appIn(folder, 9)}; };
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        QVERIFY(!refusal(p));
+        QCOMPARE(int(std::get<Outcome>(run(s, std::move(std::get<PreparedInstall>(p)))).result), int(Result::Installed));
+        QVERIFY(s.recordedApps().isEmpty());                              // the install was the answer
+    }
+
+    void aFolderThatIsGoneIsNotNamed()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        stopHalfway(w, folder);
+        TestSystem s(data(), w);
+        QVERIFY(QDir(folder).removeRecursively());
+        w.entries.entries = {entry(Scope::User, QStringLiteral("2.0.0"), 7)};
+        const auto outcomes = recover(s).outcomes;
+        QCOMPARE(int(outcomes.at(0).result), int(Result::InstalledAgain));
+        QVERIFY(outcomes.at(0).oldFolder.isEmpty());
     }
 
     void theSecondQuestionNeedsNoOldDrive()
@@ -1738,14 +1789,40 @@ private slots:
         stopHalfway(w, folder);
         TestSystem s(data(), w);
         w.entries.entries = {entry(Scope::Machine, QStringLiteral("1.0.0"), 7)};
-        QCOMPARE(int(refusal(prepare(s, requestFor(m_download, QStringLiteral("1.0.0")))).value_or(Refusal::Busy)), int(Refusal::InstalledForAll));
+        // nothing of ours can finish it beside that install, so both refusals say what can be forgotten, and where its files are
+        const QString name = QFileInfo(folder).fileName();
+        InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+        for (const bool repair : {false, true}) {
+            r.personWantsRepair = repair;
+            const auto p = prepare(s, r);
+            QCOMPARE(int(refusal(p).value_or(Refusal::Busy)), int(Refusal::InstalledForAll));
+            QVERIFY(std::get<Refused>(p).removalWaits && std::get<Refused>(p).oldFolder.endsWith(name));
+        }
+        const auto removing = prepareRemoval(s, {kApp});
+        QCOMPARE(int(refusal(removing).value_or(Refusal::Busy)), int(Refusal::InstalledForAll));
+        QVERIFY(std::get<Refused>(removing).removalWaits && std::get<Refused>(removing).oldFolder.endsWith(name));
         QCOMPARE(s.recordedApps().size(), qsizetype(1));
         const auto outcomes = recover(s).outcomes;
         QCOMPARE(int(outcomes.at(0).result), int(Result::RemovalUnfinished));
+        QVERIFY(outcomes.at(0).forEveryone && outcomes.at(0).oldFolder.endsWith(name));
         QCOMPARE(s.recordedApps().size(), qsizetype(1));                  // this user's old files are still known
         w.entries.entries.clear();
         w.installs = [&](World &x) { allGoes(x, folder); };
         QCOMPARE(removed(s), ::result(Result::Removed));
+    }
+
+    void removedForThisUserOnly()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        w.entries.entries = {appIn(folder)};
+        TestSystem s(data(), w);
+        w.installs = [&](World &x) { allGoes(x, folder); x.entries.entries = {entry(Scope::Machine, QStringLiteral("1.0.0"), 7)}; };
+        auto p = prepareRemoval(s, {kApp});
+        QVERIFY(!refusal(p));
+        const Outcome o = std::get<Outcome>(runRemoval(s, std::move(std::get<PreparedRemoval>(p))));
+        QCOMPARE(int(o.result), int(Result::Removed));
+        QVERIFY(o.forEveryone);
     }
 
     // Whatever our repair's result was: if the app is there again, it may be our doing, and the question is due.
@@ -1924,7 +2001,7 @@ private slots:
         QCOMPARE(removed(s), ::result(Result::CantCheck));
         QCOMPARE(named(recover(s)), QStringList{QStringLiteral("%1 %2").arg(kApp).arg(int(Unresolved::MayStillRun))});
         QCOMPARE(s.runFolders().size(), qsizetype(1));
-        QVERIFY(!forgetRemoval(s, kApp));
+        QVERIFY(forgetRemoval(s, kApp));
     }
 
     void aRemovalIsOverWhenItsSecondProgramIs()

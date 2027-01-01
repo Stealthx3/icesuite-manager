@@ -31,3 +31,6 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   stopped halfway is remembered, and can be finished or repaired. Before an install the manager looks whether Windows is
   about to delete files in the app's folder at the next restart. Nothing in the window uses it yet.
   An install whose first program was ended is now offered for repair instead of called failed.
+- P1c: the window installs, updates, repairs and removes an app for one user. It asks before anything starts, says what came of
+  it and offers what helps. At the start it tells what an earlier run left unfinished. An old removal is named with its folder
+  before it can be forgotten.

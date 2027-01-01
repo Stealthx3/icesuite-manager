@@ -1,7 +1,7 @@
 # Design: uninstalling one app
 
 Status: **agreed by the coordinating session on 31 Dec 2026** (the owner may overrule), after two security reads. The
-core is built in `src/core/removal.*`; nothing in the window calls it yet. It builds on [RUNNER.md](RUNNER.md). **(measure)** marks what isn't known yet: a CI test must show it before the code
+core is built in `src/core/removal.*`; the window calls it through `src/app/actions.*`. It builds on [RUNNER.md](RUNNER.md). **(measure)** marks what isn't known yet: a CI test must show it before the code
 relies on it.
 
 ## 1. What it does
@@ -55,7 +55,7 @@ uninstaller verified: it runs with the person's own rights, so it can do nothing
 5. Close our handles on `.exe` and `.dat`, let it go, and **untie it from the job at once**. From then on, closing or
    crashing the manager doesn't stop it. If untying fails, the job stays open and the window refuses to close until it is over
    (`System::mayClose()`, asked before `stopWaiting()`).
-6. In the window's PR: while this runs, ask Windows to hold a sign-out or shutdown, with "Removing *App*", set from
+6. Not built yet: while this runs, ask Windows to hold a sign-out or shutdown, with "Removing *App*", set from
    the window's own thread. The person can override that, so section 5 must cope with a stop at any point.
 
 **Over** means all three are gone: the process we started, anything running from that exact uninstaller file, and
@@ -87,7 +87,7 @@ users that appears meanwhile is another install, which doesn't touch this user's
 | Same entry, `.exe` or `.dat` gone | Windows' entry was left behind | repair, then remove |
 | No entry, `.dat` there | **Wasn't finished** | finish removing; if that can't run, repair |
 | No entry, no `.dat`, folder there | Removed, some files are left in its folder | open the folder |
-| No entry, no folder | Removed | nothing |
+| No entry, no folder | Removed (if the app is still installed for everyone, the window says so) | nothing |
 
 - **The `.exe` goes last,** half a second after the rest. If only it is left, the manager looks again for up to 5 seconds.
 - **The exit code never decides.** Inno returns 0 as soon as its second program reports success, even if files
@@ -119,9 +119,13 @@ them back and then remove it properly." After the repair the person chooses: **r
   repaired app.
 - **When an unfinished uninstall's app is there again** (coordinating session, 31 Dec; the owner may overrule):
   - **Installed again by hand:** that is the answer. The record goes, and nobody is asked. If the old files lie in another folder,
-    the result names it, for information.
+    the result names it, for information. Before an install or update, the record stays until that run replaces it, so it
+    isn't lost when the person doesn't go on. A folder that is known to be gone is never named.
   - **Installed for all users by hand:** no answer. The record stays, because that install doesn't touch the old files. The
-    manager can't finish the removal beside it, so what helps is Windows' list, or forgetting the removal.
+    manager can't finish the removal beside it, so what helps is Windows' list, or forgetting the removal. The refusal says that
+    there is one, and the window offers "forget it" directly, after naming the old folder.
+  - **Installed for all users into the same folder:** its `.dat` is then taken for the old one's, so the manager says "wasn't
+    finished" until the person has it forgotten.
   - **After our own repair, whatever its result was:** "Remove *App*, or keep it?", right away and once more at the next start. No answer then means keep.
     Until the question at the next start, an update is refused with this reason. If the old files lie in another folder, the
     question names it: after "keep", nobody remembers it.
@@ -192,5 +196,5 @@ built installer; the coordinating session has passed it on.
 password) and whether the manager still sees it; sign-out and power cut in the middle.
 
 ## 10. Order
-1. Core: `prepareRemoval()`, `runRemoval()`, the record's kind, `recover()`; nothing calls it.
-2. After the review, the window in its own PR: install, update, remove, repair, and the sign-out notice.
+1. Core: `prepareRemoval()`, `runRemoval()`, the record's kind, `recover()`. Done.
+2. The window: install, update, remove and repair. Done. The sign-out notice follows in its own PR.

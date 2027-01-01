@@ -23,7 +23,8 @@ None yet: P0 is a plain list. The IceSuite look arrives with IceTheme's QML rece
 
 - P0: lists the channel's apps from `windows/index.json` and each app's feed (feed v1), and says which can be
   installed.
-- Coming in P1: download, verify, install, update and uninstall, per user and per machine.
+- P1: installs, updates, repairs and removes apps for the current user. Each download is checked before it runs.
+- Later: installs for everyone on the PC, and the manager's own updates.
 
 ## Building
 

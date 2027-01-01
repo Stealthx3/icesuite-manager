@@ -65,6 +65,16 @@ our token, and stops otherwise. It touches no other guest than `lab-icesuite-lab
 | `drive` | The app lies on a second drive (a virtual disk) that goes away while its removal is unfinished: "can't check", then forget it | 7 |
 | `planned` | Only when named: a file marked for deletion, the app installed again, a restart: is the new file gone? | |
 
+## For the visit after the first one
+With the shipped program itself, as an ordinary user, by a person at the guest's desktop (review of #16):
+- Install, update, repair and remove from the real channel.
+- The network cut during a download, then resumed. A full disk. The app open. A second manager running.
+- The window closed during a download, an install and a removal. The manager killed, then what it says at the next start.
+- An app that is installed for everyone. The manager started as administrator.
+- Everything with the keyboard only, and with Narrator.
+- A real sign-out during an install and during a removal, once the sign-out notice is in: what Windows shows, and whether the
+  manager is ended before the installer.
+
 ## What it doesn't do
 - **Nobody and nothing answers a prompt.** "No answer" should end as a refusal when Windows gives up; a click on "No" isn't
   tried. "Accepted" is played: a step that already has the rights starts the same program, as this account and as another

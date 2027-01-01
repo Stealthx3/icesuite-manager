@@ -10,7 +10,9 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Qml Quick QuickControls2 T
 qt_standard_project_setup(REQUIRES 6.8)
 
 add_subdirectory(src/core)
-add_subdirectory(src/app)
+if(WIN32)
+    add_subdirectory(src/app)      # it installs and removes, which only the Windows part of the core does
+endif()
 
 enable_testing()
 add_subdirectory(tests)

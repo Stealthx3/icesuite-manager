@@ -34,15 +34,14 @@ bool missesItsTexts(const QString &program, bool *readable)
     return s == PeSignature::Signed && QFileInfo(program.chopped(4) + QStringLiteral(".msg")).size() <= 0;
 }
 
-std::variant<Checked, Refused> check(System &system, const QString &app, bool personSaysClosed)
+std::variant<Checked, Refused> checkAll(System &system, const QString &app, bool personSaysClosed, std::optional<Record> &unfinished)
 {
     if (auto no = refusedForElevation(system)) return *no;
     Checked c;
     const StoredRecord stored = system.readRecord(app);
-    std::optional<Record> unfinished;
     if (stored.state != StoredRecord::Missing) {
         unfinished = stored.state == StoredRecord::Read ? Record::fromBytes(stored.bytes) : std::nullopt;
-        if (!unfinished || !unfinished->unfinished) return Refused{Refusal::Unfinished, {}};
+        if (!unfinished || !unfinished->unfinished) { unfinished.reset(); return Refused{Refusal::Unfinished, {}}; }
         c.earlier = stored.bytes;
     }
 
@@ -90,6 +89,14 @@ std::variant<Checked, Refused> check(System &system, const QString &app, bool pe
 
     if (auto no = refusedIfOpen(system, folderOf(c.uninstaller), personSaysClosed)) return *no;
     return c;
+}
+
+std::variant<Checked, Refused> check(System &system, const QString &app, bool personSaysClosed)
+{
+    std::optional<Record> unfinished;
+    auto checked = checkAll(system, app, personSaysClosed, unfinished);
+    if (auto *no = std::get_if<Refused>(&checked)) return besideRemoval(system, *no, unfinished);
+    return checked;
 }
 
 // Whether this user has an entry. One for everyone is another install, which doesn't touch this user's files.
@@ -195,16 +202,17 @@ std::variant<Outcome, Refused> runRemoval(System &system, PreparedRemoval &&remo
     return settleRemoval(system, p.m_app, record, end.exitCode);
 }
 
-bool forgetRemoval(System &system, const QString &app)
+std::optional<Refused> forgetRemoval(System &system, const QString &app)
 {
-    if (system.elevation() != Elevation::Normal) return false;
+    if (auto no = refusedForElevation(system)) return no;
     const auto lock = system.lockApp(app);
-    const StoredRecord stored = lock ? system.readRecord(app) : StoredRecord{};
-    if (stored.state != StoredRecord::Read) return false;
+    if (!lock) return Refused{Refusal::Busy, {}};
+    const StoredRecord stored = system.readRecord(app);
+    if (stored.state != StoredRecord::Read) return Refused{Refusal::Unfinished, {}};
     const auto record = Record::fromBytes(stored.bytes);
-    if (!record || record->kind != Record::Kind::Removal || !record->folder.isEmpty()) return false;
+    if (!record || record->kind != Record::Kind::Removal || !record->folder.isEmpty()) return Refused{Refusal::Unfinished, {}};
     system.removeRecord(app);
-    return true;
+    return std::nullopt;
 }
 
 Watch watchRemoval(System &system, InstallerProcess *process, const QString &app, const Record &record)
@@ -218,8 +226,18 @@ Watch watchRemoval(System &system, InstallerProcess *process, const QString &app
                  });
 }
 
-QString oldFolderOf(const Record &removal, const Inventory &now)
+Refused besideRemoval(const System &system, Refused no, const std::optional<Record> &unfinished)
 {
+    if (!unfinished) return no;
+    const Remains left = system.remains(unfinished->uninstaller);
+    no.removalWaits = true;
+    if (left.folder || !left.known) no.oldFolder = folderOf(unfinished->uninstaller);
+    return no;
+}
+
+QString oldFolderOf(const Record &removal, const Inventory &now, const Remains &left)
+{
+    if (left.known && !left.folder) return {};
     const QString old = folderOf(removal.uninstaller);
     for (const InstalledApp &a : now.entries)              // the same folder: each lies in the other
         if (!inFolder({a.location}, old).isEmpty() && !inFolder({old}, a.location).isEmpty()) return {};
@@ -244,9 +262,13 @@ Outcome settleRemoval(System &system, const QString &app, const Record &record, 
     // Installed again by hand, that is an answer. After our own repair this is the second and last question; the record goes,
     // so no answer means that the app stays. It can still be removed through its entry.
     if (o.result == Result::InstalledAgain) {
-        o.oldFolder = oldFolderOf(record, now);
+        o.oldFolder = oldFolderOf(record, now, left);
         if (record.repaired) o.result = Result::KeepOrRemove;
+    } else if ((o.result == Result::RemovalUnfinished || o.result == Result::RemovedFilesLeft || o.result == Result::CantCheck)
+               && (left.folder || !left.known)) {
+        o.oldFolder = folderOf(record.uninstaller);
     }
+    o.forEveryone = std::any_of(now.entries.begin(), now.entries.end(), [](const InstalledApp &a) { return a.scope == Scope::Machine; });
     o.removalWaits = o.result == Result::RemovalUnfinished;
     if (o.result == Result::RemovedFilesLeft) {
         const auto planned = system.plannedChanges();

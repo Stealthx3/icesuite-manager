@@ -40,15 +40,17 @@ std::variant<Outcome, Refused> runRemoval(System &system, PreparedRemoval &&remo
 // The person keeps the app after a repair, or gives up on a removal that can't be checked, finished or repaired:
 // forget it. False while the uninstaller may still run, or when there is nothing to forget: after Result::KeepOrRemove the record
 // is gone already, so "keep" needs no call.
-bool forgetRemoval(System &system, const QString &app);
+std::optional<Refused> forgetRemoval(System &system, const QString &app);
 
 // What a removal came to, once it is over. Pure: looks at nothing else.
 Result judgeRemoval(const Inventory &before, const Inventory &after, const Remains &left);
 
 // Shared with recover():
 Watch watchRemoval(System &system, InstallerProcess *process, const QString &app, const Record &record);
-// Where the old files are, when that isn't the folder the app is listed in now.
-QString oldFolderOf(const Record &removal, const Inventory &now);
+// Where the old files are, when that isn't the folder the app is listed in now, and unless that folder is known to be gone.
+QString oldFolderOf(const Record &removal, const Inventory &now, const Remains &left);
+// A refusal while a removal that stopped halfway is on record: says so, and where its files are.
+Refused besideRemoval(const System &system, Refused no, const std::optional<Record> &unfinished);
 // Judges, removes the run folder, and removes or rewrites the record. While the app is locked.
 Outcome settleRemoval(System &system, const QString &app, const Record &record, std::optional<quint32> exitCode);
 

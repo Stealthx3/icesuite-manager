@@ -29,6 +29,23 @@ bool DownloadPolicy::allows(const QUrl &url) const
     return allowedHosts.contains(host, Qt::CaseInsensitive);
 }
 
+bool isLink(const QString &path)
+{
+    const QFileInfo f(path);
+    return f.isSymLink() || f.isJunction();
+}
+
+bool leadsThroughLink(const QString &folder)
+{
+    for (QString at = QDir::cleanPath(QFileInfo(folder).absoluteFilePath()); !QFileInfo(at).isRoot();) {
+        if (isLink(at)) return true;
+        const QString above = QFileInfo(at).path();
+        if (above == at) break;
+        at = above;
+    }
+    return false;
+}
+
 Downloader::Downloader(QNetworkAccessManager *nam, const DownloadPolicy &policy, QObject *parent)
     : QObject(parent), m_nam(nam), m_policy(policy)
 {
@@ -55,6 +72,7 @@ void Downloader::start(const QUrl &url, qint64 expectedSize, const QString &dir,
     QDir().mkpath(dir);
     m_final = QDir(dir).filePath(name);
     m_file.setFileName(m_final + partialSuffix());
+    if (isLink(m_file.fileName())) m_file.remove();        // the link, not what it leads to: that isn't ours to write to
     m_resumeFrom = m_file.exists() ? m_file.size() : 0;
     if (m_resumeFrom >= expectedSize) { m_file.remove(); m_resumeFrom = 0; }   // stale or oversized: start over
     if (!m_file.open(QIODevice::ReadWrite)) { fail(tr("can't write the download"), false); return; }

@@ -95,6 +95,16 @@ private slots:
         QVERIFY(cmp("1.0", "0.1.0") == InstalledState::UnknownVersion);
     }
 
+    void textFromElsewhereIsOneShortLine()
+    {
+        QCOMPARE(oneLine(QStringLiteral("  IceSuite Hello Qt "), 100), QStringLiteral("IceSuite Hello Qt"));
+        QCOMPARE(oneLine(QStringLiteral("a\r\nb\tc\u2028d\u2029e"), 100), QStringLiteral("a b c d e"));
+        QCOMPARE(oneLine(QStringLiteral("a\u202eb\u2066c\u200fd\u200be"), 100), QStringLiteral("abcde"));
+        QCOMPARE(oneLine(QString(200, u'x'), 10), QString(9, u'x') + QChar(0x2026));
+        QCOMPARE(oneLine(QString(8, u'x') + QStringLiteral("\U0001F600") + QStringLiteral("yyy"), 10), QString(8, u'x') + QChar(0x2026));      // no half character
+        QCOMPARE(oneLine(QStringLiteral("\n\u202e"), 10), QString());
+    }
+
 #ifdef Q_OS_WIN
     void nothingListedIsKnownToBeNothing()
     {

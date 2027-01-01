@@ -34,7 +34,7 @@ bool missesItsTexts(const QString &program, bool *readable)
     return s == PeSignature::Signed && QFileInfo(program.chopped(4) + QStringLiteral(".msg")).size() <= 0;
 }
 
-std::variant<Checked, Refused> checkAll(System &system, const QString &app, bool personSaysClosed, std::optional<Record> &unfinished)
+std::variant<Checked, Refused> checkAll(System &system, const QString &app, bool personSaysClosed, const std::optional<Inventory> &askedAbout, std::optional<Record> &unfinished)
 {
     if (auto no = refusedForElevation(system)) return *no;
     Checked c;
@@ -51,6 +51,7 @@ std::variant<Checked, Refused> checkAll(System &system, const QString &app, bool
         if (a.scope == Scope::Machine) return Refused{Refusal::InstalledForAll, a.version};
     if (c.before.entries.size() > 1) return Refused{Refusal::Changed, {}};       // it changed while we read it
     if (c.before.entries.isEmpty() && !unfinished) return Refused{Refusal::NotInstalled, {}};
+    if (askedAbout && askedAbout->entries != c.before.entries) return Refused{Refusal::Changed, {}};         // the yes was for something else
 
     QString named;
     QString location;
@@ -91,10 +92,10 @@ std::variant<Checked, Refused> checkAll(System &system, const QString &app, bool
     return c;
 }
 
-std::variant<Checked, Refused> check(System &system, const QString &app, bool personSaysClosed)
+std::variant<Checked, Refused> check(System &system, const QString &app, bool personSaysClosed, const std::optional<Inventory> &askedAbout)
 {
     std::optional<Record> unfinished;
-    auto checked = checkAll(system, app, personSaysClosed, unfinished);
+    auto checked = checkAll(system, app, personSaysClosed, askedAbout, unfinished);
     if (auto *no = std::get_if<Refused>(&checked)) return besideRemoval(system, *no, unfinished);
     return checked;
 }
@@ -137,7 +138,7 @@ std::variant<PreparedRemoval, Refused> prepareRemoval(System &system, const Remo
     p.m_personSaysClosed = r.personSaysClosed;
     p.m_lock = system.lockApp(r.app);
     if (!p.m_lock) return Refused{Refusal::Busy, {}};
-    auto checked = check(system, r.app, r.personSaysClosed);
+    auto checked = check(system, r.app, r.personSaysClosed, r.askedAbout);
     if (auto *no = std::get_if<Refused>(&checked)) return *no;
     const Checked &c = std::get<Checked>(checked);
     p.m_before = c.before;
@@ -151,7 +152,7 @@ std::variant<Outcome, Refused> runRemoval(System &system, PreparedRemoval &&remo
     const PreparedRemoval p = std::move(removal);          // and its lock, until the end
     if (!p.m_lock) return Refused{Refusal::Changed, {}};   // used before
     if (system.stopped()) return Refused{Refusal::Closing, {}};
-    auto checked = check(system, p.m_app, p.m_personSaysClosed);
+    auto checked = check(system, p.m_app, p.m_personSaysClosed, std::nullopt);
     if (auto *no = std::get_if<Refused>(&checked)) return *no;
     Checked &c = std::get<Checked>(checked);
     if (c.before.entries != p.m_before.entries || c.uninstaller != p.m_uninstaller || c.finishes != p.m_finishes) return Refused{Refusal::Changed, {}};

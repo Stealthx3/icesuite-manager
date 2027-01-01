@@ -16,7 +16,6 @@ using namespace icesuite;
 
 namespace {
 constexpr int kKeepDownloadsDays = 7;
-bool isLink(const QString &path) { const QFileInfo f(path); return f.isSymLink() || f.isJunction(); }
 // As fetch() names them. Anything else in the folder isn't ours.
 bool isOurs(const QString &name)
 {
@@ -30,16 +29,12 @@ RealWork::RealWork(System &system, QNetworkAccessManager *nam, const QString &da
 {
 }
 
-// Never as administrator, and never through a link: it could lead to anything.
-bool RealWork::mayDelete() const
-{
-    return m_system.elevation() == Elevation::Normal && !isLink(m_downloads) && !isLink(QFileInfo(m_downloads).absolutePath());
-}
-
-// What was never finished or never installed. Newer ones may be resumed, or another manager's.
+// What was never finished or never installed. Newer ones may be resumed, or another manager's. This looks for files to delete, so
+// it never goes through a link, anywhere on the way. Deleting the one file that this work just used may (discard(), Downloader):
+// otherwise a bad one would stay and be found again.
 void RealWork::tidyOnce()
 {
-    if (std::exchange(m_tidied, true) || !mayDelete()) return;
+    if (std::exchange(m_tidied, true) || m_system.elevation() != Elevation::Normal || leadsThroughLink(m_downloads)) return;
     const QDateTime old = QDateTime::currentDateTime().addDays(-kKeepDownloadsDays);
     for (const QFileInfo &f : QDir(m_downloads).entryInfoList(QDir::Files))
         if (isOurs(f.fileName()) && !f.isSymLink() && f.lastModified() < old) QFile::remove(f.filePath());
@@ -99,7 +94,7 @@ void RealWork::stopFetching(const QString &app)
 
 void RealWork::discard(const QString &path)
 {
-    if (QFileInfo(path).absolutePath() == QFileInfo(m_downloads).absoluteFilePath() && isOurs(QFileInfo(path).fileName()) && mayDelete()) QFile::remove(path);
+    if (QFileInfo(path).absolutePath() == QFileInfo(m_downloads).absoluteFilePath() && isOurs(QFileInfo(path).fileName()) && m_system.elevation() == Elevation::Normal) QFile::remove(path);
 }
 
 void RealWork::openWindowsList() { QDesktopServices::openUrl(QUrl(QStringLiteral("ms-settings:appsfeatures"))); }

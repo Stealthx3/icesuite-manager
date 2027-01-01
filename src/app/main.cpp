@@ -53,7 +53,7 @@ int main(int argc, char *argv[])
                            [&catalog](const QString &app) { return catalog.nameOf(app); },
                            [&catalog](const QString &app) { return catalog.installed(app); },
                            [&catalog](const QString &app) { return catalog.listing(app); },
-                           [&] { return catalog.oldSince(); }});
+                           [&] { return catalog.listAge(); }});
     QObject::connect(&actions, &Actions::installedChanged, &catalog, &CatalogModel::lookAgain);
 
     QQmlApplicationEngine engine;
@@ -75,23 +75,7 @@ int main(int argc, char *argv[])
             QCoreApplication::exit(code);
         };
         QObject::connect(&client, &icesuite::FeedClient::finished, &app, [&, write] {
-            QByteArray text = "window: " + QByteArray(engine.rootObjects().isEmpty() ? "none" : "open") + "\n";
-            if (!catalog.sourceNotice().isEmpty()) text += "notice: " + catalog.sourceNotice().toUtf8() + "\n";
-            text += "channel: " + client.index().channel.toUtf8() + "\n";
-            for (int i = 0; i < catalog.rowCount(); ++i) {
-                const QModelIndex ix = catalog.index(i);
-                text += catalog.data(ix, CatalogModel::AppRole).toString().toUtf8() + ' '
-                      + catalog.data(ix, CatalogModel::VersionRole).toString().toUtf8() + ' '
-                      + (catalog.data(ix, CatalogModel::InstallableRole).toBool() ? "installable" : "listed") + '\n';
-            }
-            for (int i = 0; i < catalog.rowCount(); ++i) {
-                const QString app = catalog.data(catalog.index(i), CatalogModel::AppRole).toString();
-                const icesuite::Inventory inv = catalog.installed(app);
-                for (const auto &a : inv.entries)
-                    text += "installed: " + app.toUtf8() + ' ' + a.version.toUtf8() + ' ' + icesuite::scopeName(a.scope).toUtf8() + '\n';
-                if (!inv.isKnown()) text += "installed: " + app.toUtf8() + " unknown, " + inv.error.toUtf8() + '\n';
-            }
-            for (const QString &p : client.problems()) text += "problem: " + p.toUtf8() + '\n';
+            const QByteArray text = "window: " + QByteArray(engine.rootObjects().isEmpty() ? "none" : "open") + "\n" + catalog.asText();
             write(text, !client.index().apps.isEmpty() && !engine.rootObjects().isEmpty() ? 0 : 2);
         });
         QObject::connect(&client, &icesuite::FeedClient::failed, &app,

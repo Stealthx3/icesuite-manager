@@ -76,7 +76,7 @@ ApplicationWindow {
             width: parent.width
             wrapMode: Text.Wrap
             color: "#3b2f00"
-            onTextChanged: if (text.length > 0) Accessible.announce(text)
+            onTextChanged: () => { if (words.text.length > 0) words.Accessible.announce(words.text) }
         }
     }
 
@@ -143,7 +143,8 @@ ApplicationWindow {
                         required property var offers
                         required property bool isError
                         required property bool isCareful
-                        readonly property string spoken: isError ? qsTr("Error: %1").arg(text) : text
+                        readonly property string folderLine: folder.length > 0 ? qsTr("Old files may still be in: %1").arg(folder) : ""
+                        readonly property string spoken: (isError ? qsTr("Error: %1").arg(text) : text) + (folderLine.length > 0 ? "\n" + folderLine : "")
                         function announce() { words.Accessible.announce(spoken) }
                         objectName: "message-" + app
                         width: saidColumn.width
@@ -179,9 +180,10 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                             }
                             Label {
-                                visible: message.folder.length > 0
+                                visible: message.folderLine.length > 0
+                                Accessible.ignored: true         // spoken with the text
                                 textFormat: Text.PlainText
-                                text: qsTr("Old files may still be in: %1").arg(message.folder)
+                                text: message.folderLine
                                 wrapMode: Text.WrapAnywhere
                                 color: "#102a43"
                                 Layout.fillWidth: true
@@ -222,13 +224,21 @@ ApplicationWindow {
             ScrollBar.vertical: ScrollBar {}
             Column {
                 id: rowColumn
+                objectName: "apps"
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("Apps")
                 width: list.width
                 spacing: 6
                 Repeater {
                     id: rows
                     model: catalog
+                    // an app that is gone from the list: on to the one that took its place, or the last
+                    onItemRemoved: (index, item) => { if (window.holds(item)) (rows.itemAt(Math.min(index, rows.count - 1)) ?? refresh).forceActiveFocus() }
                     delegate: Frame {
                         id: row
+                        objectName: "row-" + app
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: name
                         required property string app
                         required property string action
                         required property bool removable
@@ -313,9 +323,10 @@ ApplicationWindow {
 
         Label {
             textFormat: Text.PlainText
+            id: status
             objectName: "status"
             text: catalog.status
-            onTextChanged: Accessible.announce(text)
+            onTextChanged: () => status.Accessible.announce(status.text)
             wrapMode: Text.Wrap
             Layout.fillWidth: true
             opacity: 0.8

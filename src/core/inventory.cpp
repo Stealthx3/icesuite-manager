@@ -17,8 +17,6 @@ InstalledState compareInstalled(const QString &installedVersion, const QString &
     return c < 0 ? InstalledState::UpdateAvailable : c > 0 ? InstalledState::NewerThanOffered : InstalledState::Current;
 }
 
-QStringList installedForUser() { return {}; }
-
 #ifdef Q_OS_WIN
 
 namespace {
@@ -37,6 +35,28 @@ QString textValue(HKEY key, const wchar_t *name)
 }
 
 } // namespace
+
+QStringList installedForUser()
+{
+    QStringList apps;
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, KEY_ENUMERATE_SUB_KEYS, &key) != ERROR_SUCCESS) return apps;
+    const QString before = QStringLiteral("IceSuite."), after = QStringLiteral("_is1");
+    wchar_t name[256];                                 // Windows' own limit for a key's name
+    for (DWORD i = 0;; ++i) {
+        DWORD size = 256;
+        const LSTATUS s = RegEnumKeyExW(key, i, name, &size, nullptr, nullptr, nullptr, nullptr);
+        if (s == ERROR_MORE_DATA) continue;
+        if (s != ERROR_SUCCESS) break;
+        const QString found = QString::fromWCharArray(name, int(size));
+        if (!found.startsWith(before) || !found.endsWith(after)) continue;
+        const QString app = found.mid(before.size(), found.size() - before.size() - after.size());
+        if (uninstallKeyFor(app) == found) apps << app;       // only what is an app's id
+    }
+    RegCloseKey(key);
+    apps.sort();
+    return apps;
+}
 
 Inventory findInstalled(const QString &app)
 {
@@ -76,6 +96,8 @@ Inventory findInstalled(const QString &app)
 }
 
 #else
+
+QStringList installedForUser() { return {}; }
 
 Inventory findInstalled(const QString &app)
 {

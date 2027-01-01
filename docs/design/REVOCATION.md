@@ -1,9 +1,23 @@
 # When Windows can't check whether a signing certificate was withdrawn
 
-Status: **agreed by the coordinating session on 31 Dec 2026** (the owner may overrule). Nothing is coded.
+Status: **agreed by the coordinating session on 31 Dec 2026** (the owner may overrule). **Built on 1 Jan 2027
+for one user and ready for all users, without the warning:** the verifier builds the chain itself and refuses a withdrawn certificate and one
+that nobody can say anything about. No publisher is pinned yet, so no signed file passes anyway.
 
 A signing certificate can be withdrawn (revoked) after a theft or misuse. Checking needs the internet, unless Windows
 still holds a recent answer. The question is what the manager does when there is no answer.
+
+## How it is built, and what that leaves out
+
+- `verify()` asks only after everything else was right: size, checksum, signature, publisher. So a file that is refused anyway asks nobody.
+- **Withdrawn is withdrawn**, also when that happened after the file was signed. Windows' documentation lets a file with a timestamp from before
+  that date pass (not measured). We don't: a new build costs us little.
+- The signer and everyone above it are asked about, except the root, which nobody can withdraw. A certificate that names no address to ask
+  counts as "no answer".
+- **Not tested:** that a root certificate added by the user counts for nothing for all users. On the test runner Windows itself ignores one
+  that is written past its own question, so there was none to refuse. It has to be tried before installs for all users are built.
+- **Not asked about:** the certificate of the timestamp. And a test with a signer whose certificate has run out, with a timestamp from
+  before, is still missing; it has to come before the first publisher is pinned.
 
 ## What others do
 

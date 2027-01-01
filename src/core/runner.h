@@ -32,6 +32,8 @@ enum class Refusal {
     Older,               // older than what is installed, or that can't be told
     FolderFailed,        // the private folder, or the copy into it
     CheckFailed,         // detail: why the file was refused
+    SignatureWithdrawn,  // the signer's certificate, or one that vouches for it, was withdrawn
+    CheckNotCompleted,   // nobody could say whether it was: try again, or on another network
     WrongApp,            // the file is another app's installer; detail: which
     WrongVersion,        // the file isn't the version the feed says
     Changed,             // something changed between prepare() and run(): start again
@@ -52,6 +54,8 @@ struct Refused {
     bool removalWaits = false;         // a removal that stopped halfway is on record: when nothing else helps, it can be forgotten
     QString oldFolder;                 // where its files are, if any may still be there. For the window only, as in Outcome
 };
+
+Refusal whyRefused(const Verdict &verdict);        // for a verdict that isn't ok
 
 struct InstallRequest {
     QString app;

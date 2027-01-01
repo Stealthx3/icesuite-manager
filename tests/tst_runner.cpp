@@ -1402,6 +1402,18 @@ private slots:
         QVERIFY(!refusal(prepareRemoval(s, {kApp})));
     }
 
+    void aVerdictSaysWhy()
+    {
+        Verdict v;
+        QCOMPARE(int(whyRefused(v)), int(Refusal::CheckFailed));
+        v.chain = ChainState::Untrusted;
+        QCOMPARE(int(whyRefused(v)), int(Refusal::CheckFailed));
+        v.chain = ChainState::Withdrawn;
+        QCOMPARE(int(whyRefused(v)), int(Refusal::SignatureWithdrawn));
+        v.chain = ChainState::NoAnswer;
+        QCOMPARE(int(whyRefused(v)), int(Refusal::CheckNotCompleted));
+    }
+
     void removesOnlyWhatWasAskedAbout()
     {
         World w;

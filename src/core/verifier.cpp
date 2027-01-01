@@ -2,11 +2,13 @@
 #include "pe.h"
 
 #include <QCryptographicHash>
+#include <QStringList>
 
 #ifdef Q_OS_WIN
 #  ifndef NOMINMAX
 #    define NOMINMAX
 #  endif
+#  define CERT_CHAIN_PARA_HAS_EXTRA_FIELDS      // for the time limit
 #  include <windows.h>
 #  include <softpub.h>
 #  include <wincrypt.h>
@@ -28,6 +30,85 @@ bool readAt(HANDLE h, qint64 offset, void *out, DWORD n)
     pos.QuadPart = offset;
     DWORD got = 0;
     return SetFilePointerEx(h, pos, nullptr, FILE_BEGIN) && ReadFile(h, out, n, &got, nullptr) && got == n;
+}
+
+// Windows' own check of the signature, on the held handle. `use` gets the signer, if it found one, only while this runs. Whether a
+// certificate was withdrawn isn't asked here: Windows says nothing when it gets no answer. That is chain()'s.
+template <typename Use> void askWindows(HANDLE h, const QString &path, LONG *status, DWORD *lastError, Use use)
+{
+    LARGE_INTEGER zero{};
+    SetFilePointerEx(h, zero, nullptr, FILE_BEGIN);
+
+    WINTRUST_FILE_INFO fileInfo{};
+    fileInfo.cbStruct = sizeof(fileInfo);
+    fileInfo.pcwszFilePath = reinterpret_cast<LPCWSTR>(path.utf16());
+    fileInfo.hFile = h;                       // check the held handle, not the path
+
+    WINTRUST_DATA data{};
+    data.cbStruct = sizeof(data);
+    data.dwUIChoice = WTD_UI_NONE;
+    data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    data.dwProvFlags = WTD_REVOCATION_CHECK_NONE;
+    data.dwUnionChoice = WTD_CHOICE_FILE;
+    data.pFile = &fileInfo;
+    data.dwStateAction = WTD_STATEACTION_VERIFY;
+
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    *status = WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
+    *lastError = GetLastError();              // read at once: it says what TRUST_E_NOSIGNATURE really means
+    if (data.hWVTStateData)
+        if (CRYPT_PROVIDER_DATA *prov = WTHelperProvDataFromStateData(data.hWVTStateData))
+            if (CRYPT_PROVIDER_SGNR *signer = WTHelperGetProvSignerFromChain(prov, 0, FALSE, 0))
+                if (signer->csCertChain > 0 && signer->pasCertChain && signer->pasCertChain[0].pCert) use(*signer);
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
+}
+
+constexpr DWORD kWaitForAnswersMs = 10 * 1000;       // in total
+
+ChainState judgeChain(const CRYPT_PROVIDER_SGNR &signer, Scope scope, QString *detail)
+{
+    HCERTSTORE others = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);          // those that came with the file
+    for (DWORD i = 1; others && i < signer.csCertChain; ++i)
+        if (signer.pasCertChain[i].pCert) CertAddCertificateContextToStore(others, signer.pasCertChain[i].pCert, CERT_STORE_ADD_ALWAYS, nullptr);
+
+    char codeSigning[] = szOID_PKIX_KP_CODE_SIGNING;
+    LPSTR uses[] = {codeSigning};
+    CERT_CHAIN_PARA para{};
+    para.cbSize = sizeof(para);
+    para.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND;
+    para.RequestedUsage.Usage = {1, uses};
+    para.dwUrlRetrievalTimeout = kWaitForAnswersMs;
+    PCCERT_CHAIN_CONTEXT chain = nullptr;
+    // As of now, not as of the signing: a certificate that was withdrawn later is refused, too.
+    const BOOL built = CertGetCertificateChain(scope == Scope::Machine ? HCCE_LOCAL_MACHINE : HCCE_CURRENT_USER, signer.pasCertChain[0].pCert, nullptr,
+                                               others, &para, CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT, nullptr, &chain);
+    const DWORD why = GetLastError();
+    if (others) CertCloseStore(others, 0);
+    if (!built || !chain) {
+        if (detail) *detail = QStringLiteral("no chain could be built (error 0x%1)").arg(quint32(why), 8, 16, QLatin1Char('0'));
+        return ChainState::NoAnswer;
+    }
+    const DWORD trust = chain->TrustStatus.dwErrorStatus;
+    bool withdrawn = trust & CERT_TRUST_IS_REVOKED, answered = chain->cChain == 1 && chain->rgpChain[0]->cElement > 1;
+    QStringList said;
+    for (DWORD c = 0; c < chain->cChain; ++c) {
+        const CERT_SIMPLE_CHAIN &simple = *chain->rgpChain[c];
+        for (DWORD i = 0; i + 1 < simple.cElement; ++i) {              // the last is the root: nobody above it could withdraw it
+            const CERT_REVOCATION_INFO *info = simple.rgpElement[i]->pRevocationInfo;
+            const DWORD result = info ? info->dwRevocationResult : DWORD(CRYPT_E_NO_REVOCATION_CHECK);
+            if (result == DWORD(CRYPT_E_REVOKED)) withdrawn = true;
+            if (result != ERROR_SUCCESS) answered = false;
+            said << QStringLiteral("0x%1").arg(quint32(result), 8, 16, QLatin1Char('0'));
+        }
+    }
+    CertFreeCertificateChain(chain);
+    if (detail) *detail = QStringLiteral("trust 0x%1, answers %2").arg(quint32(trust), 8, 16, QLatin1Char('0')).arg(said.join(u' '));
+    if (withdrawn) return ChainState::Withdrawn;
+    // Whether the signature was made while the certificate was in date is Windows' question, which it has answered. Everything else counts.
+    constexpr DWORD unanswered = CERT_TRUST_REVOCATION_STATUS_UNKNOWN | CERT_TRUST_IS_OFFLINE_REVOCATION;
+    if (trust & ~(unanswered | CERT_TRUST_IS_NOT_TIME_VALID)) return ChainState::Untrusted;
+    return answered && !(trust & unanswered) ? ChainState::Good : ChainState::NoAnswer;
 }
 
 } // namespace
@@ -78,45 +159,18 @@ SignatureInfo VerifiedFile::signature() const
 {
     SignatureInfo info;
     HANDLE h = static_cast<HANDLE>(m_handle);
-    LARGE_INTEGER zero{};
-    SetFilePointerEx(h, zero, nullptr, FILE_BEGIN);
-
-    WINTRUST_FILE_INFO fileInfo{};
-    fileInfo.cbStruct = sizeof(fileInfo);
-    fileInfo.pcwszFilePath = reinterpret_cast<LPCWSTR>(m_path.utf16());
-    fileInfo.hFile = h;                       // check the held handle, not the path
-
-    WINTRUST_DATA data{};
-    data.cbStruct = sizeof(data);
-    data.dwUIChoice = WTD_UI_NONE;
-    data.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
-    data.dwUnionChoice = WTD_CHOICE_FILE;
-    data.pFile = &fileInfo;
-    data.dwStateAction = WTD_STATEACTION_VERIFY;
-
-    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    const LONG status = WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
-    const DWORD lastError = GetLastError();   // read at once: it says what TRUST_E_NOSIGNATURE really means
-
-    // the signer's subject, whenever WinVerifyTrust found a signer (also for an untrusted chain, for the report)
-    if (data.hWVTStateData) {
-        if (CRYPT_PROVIDER_DATA *prov = WTHelperProvDataFromStateData(data.hWVTStateData)) {
-            if (CRYPT_PROVIDER_SGNR *signer = WTHelperGetProvSignerFromChain(prov, 0, FALSE, 0)) {
-                if (signer->csCertChain > 0 && signer->pasCertChain && signer->pasCertChain[0].pCert) {
-                    DWORD strType = CERT_X500_NAME_STR | CERT_NAME_STR_REVERSE_FLAG;
-                    PCCERT_CONTEXT cert = signer->pasCertChain[0].pCert;
-                    const DWORD n = CertGetNameStringW(cert, CERT_NAME_RDN_TYPE, 0, &strType, nullptr, 0);
-                    if (n > 1) {
-                        std::wstring buf(n, L'\0');
-                        CertGetNameStringW(cert, CERT_NAME_RDN_TYPE, 0, &strType, buf.data(), n);
-                        info.subject = QString::fromWCharArray(buf.c_str());
-                    }
-                }
-            }
-        }
-    }
-    data.dwStateAction = WTD_STATEACTION_CLOSE;
-    WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
+    LONG status = 0;
+    DWORD lastError = 0;
+    askWindows(h, m_path, &status, &lastError, [&info](const CRYPT_PROVIDER_SGNR &signer) {
+        // the signer's subject, whenever there is a signer (also for an untrusted chain, for the report)
+        DWORD strType = CERT_X500_NAME_STR | CERT_NAME_STR_REVERSE_FLAG;
+        PCCERT_CONTEXT cert = signer.pasCertChain[0].pCert;
+        const DWORD n = CertGetNameStringW(cert, CERT_NAME_RDN_TYPE, 0, &strType, nullptr, 0);
+        if (n <= 1) return;
+        std::wstring buf(n, L'\0');
+        CertGetNameStringW(cert, CERT_NAME_RDN_TYPE, 0, &strType, buf.data(), n);
+        info.subject = QString::fromWCharArray(buf.c_str());
+    });
 
     // Two opinions, Windows' and our own reading of the file, and they must agree. "Unsigned" needs a well-formed
     // program with no signature; "valid" needs one with a signature and nothing hidden behind it. Everything else is
@@ -138,6 +192,15 @@ SignatureInfo VerifiedFile::signature() const
                           .arg(QLatin1String(mine), why.isEmpty() ? QString() : QStringLiteral(", ") + why);
     }
     return info;
+}
+
+ChainState VerifiedFile::chain(Scope scope, QString *detail) const
+{
+    ChainState state = ChainState::Untrusted;
+    LONG status = 0;
+    DWORD lastError = 0;
+    askWindows(static_cast<HANDLE>(m_handle), m_path, &status, &lastError, [&](const CRYPT_PROVIDER_SGNR &signer) { state = judgeChain(signer, scope, detail); });
+    return status == ERROR_SUCCESS ? state : ChainState::Untrusted;
 }
 
 #else // not Windows: hashing works (for tests elsewhere), Authenticode doesn't, so nothing is ever accepted
@@ -175,6 +238,8 @@ SignatureInfo VerifiedFile::signature() const
     info.detail = QStringLiteral("Authenticode can only be checked on Windows");
     return info;
 }
+
+ChainState VerifiedFile::chain(Scope, QString *) const { return ChainState::NoAnswer; }
 
 #endif
 
@@ -219,6 +284,16 @@ Verdict verify(const VerifiedFile &file, const Installer &installer, const Relea
         if (v.signature.subject != channel.publisher) {
             v.reason = QStringLiteral("it is signed by %1, not by the trusted publisher").arg(v.signature.subject);
             return v;
+        }
+        {
+            QString detail;
+            v.chain = file.chain(scope, &detail);
+            if (v.chain != ChainState::Good) {
+                v.reason = (v.chain == ChainState::Withdrawn ? QStringLiteral("a certificate of its signature was withdrawn (%1)")
+                            : v.chain == ChainState::NoAnswer ? QStringLiteral("nobody could say whether its certificate was withdrawn (%1)")
+                                                              : QStringLiteral("its certificate doesn't lead to an authority that counts here (%1)")).arg(detail);
+                return v;
+            }
         }
         break;
     case SignatureState::Invalid:

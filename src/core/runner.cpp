@@ -10,7 +10,7 @@ namespace icesuite {
 PreparedInstall::PreparedInstall(PreparedInstall &&o) noexcept
     : m_system(o.m_system), m_app(std::move(o.m_app)), m_version(std::move(o.m_version)), m_program(std::move(o.m_program)),
       m_arguments(std::move(o.m_arguments)), m_before(std::move(o.m_before)), m_personSaysClosed(o.m_personSaysClosed),
-      m_unfinishedRemoval(std::move(o.m_unfinishedRemoval)), m_lock(std::move(o.m_lock)),
+      m_unfinishedRemoval(std::move(o.m_unfinishedRemoval)), m_oldFolder(std::move(o.m_oldFolder)), m_lock(std::move(o.m_lock)),
       m_folder(std::move(o.m_folder)), m_file(std::move(o.m_file))
 {
     o.m_system = nullptr;
@@ -91,11 +91,12 @@ Outcome judged(System &system, const QString &app, const Record &record, std::op
 }
 // The record goes last, so that a crash before only repeats the judging. A removal that this install repaired is there again. If
 // that can't be written, this record stays with the removal inside, and the next start tries again.
-void dropRecord(System &system, const QString &app, const Record &record, bool repaired = false)
+// `ran`: our installer was let go, so an app that is there again may be our doing, whatever the result was.
+void dropRecord(System &system, const QString &app, const Record &record, bool ran)
 {
     auto removal = Record::fromBytes(record.unfinishedRemoval);
     if (!removal) { system.removeRecord(app); return; }
-    removal->repaired |= repaired;
+    removal->repaired |= ran;
     system.saveRecord(app, removal->toBytes());
 }
 
@@ -141,6 +142,7 @@ std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequ
     p.m_lock = system.lockApp(r.app);
     if (!p.m_lock) return Refused{Refusal::Busy, {}};
     std::optional<Record> unfinished;                      // a removal that stopped halfway
+    bool answered = false;
     if (const StoredRecord stored = system.readRecord(r.app); stored.state != StoredRecord::Missing) {
         const auto record = stored.state == StoredRecord::Read ? Record::fromBytes(stored.bytes) : std::nullopt;
         if (!record || !record->unfinished) return Refused{Refusal::Unfinished, {}};
@@ -152,11 +154,14 @@ std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequ
     p.m_personSaysClosed = r.personSaysClosed;
     if (unfinished && !r.personWantsRepair) {
         if (!p.m_before.isKnown()) return Refused{Refusal::CantReadInstalled, p.m_before.error};
-        // installed again by hand: that is an answer, and the removal is forgotten
+        for (const InstalledApp &a : p.m_before.entries)   // another install, and no answer: this user's old files stay known
+            if (a.scope == Scope::Machine) return Refused{Refusal::InstalledForAll, a.version};
+        // installed again by hand: that is an answer, and the removal is forgotten, but only once nothing below refuses
         if (judgeRemoval(unfinished->before, p.m_before, {}) != Result::InstalledAgain) return Refused{Refusal::RemovalUnfinished, {}};
         if (unfinished->repaired) return Refused{Refusal::AppIsBack, {}};
-        system.removeRecord(r.app);
+        p.m_oldFolder = oldFolderOf(*unfinished, p.m_before);
         unfinished.reset();
+        answered = true;
     }
     if (unfinished) p.m_unfinishedRemoval = unfinished->toBytes();
     if (auto no = refusedForState(system, p.m_before, r.personSaysClosed)) return *no;
@@ -189,6 +194,7 @@ std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequ
     const System::Product product = system.product(p.m_program);
     if (product.name.isEmpty() || product.name != r.name) return Refused{Refusal::WrongApp, product.name};
     if (product.version != r.release.version) return Refused{Refusal::WrongVersion, product.version};
+    if (answered) system.removeRecord(r.app);
     return p;
 }
 
@@ -220,11 +226,11 @@ struct Runner {
         if (!system.saveRecord(p.m_app, record.toBytes())) return Refused{Refusal::NotStarted, QStringLiteral("can't write the install record")};
         system.reached(System::Point::Recorded);
         if (system.stopped()) {                            // the last chance: it hasn't run yet, and ends with `started`
-            dropRecord(system, p.m_app, record);
+            dropRecord(system, p.m_app, record, false);
             return Refused{Refusal::Closing, {}};
         }
         if (!process.letGo()) {
-            dropRecord(system, p.m_app, record);
+            dropRecord(system, p.m_app, record, false);
             return Refused{Refusal::NotStarted, QStringLiteral("it couldn't be started after the checks")};
         }
         system.reached(System::Point::LetGo);
@@ -241,10 +247,11 @@ struct Runner {
 
         // 9. the result, then clean up: the record last, so that a crash here only repeats this step
         // while the app is still locked, or the record could be the next install's
-        const Outcome outcome = judged(system, p.m_app, record, end.exitCode);
+        Outcome outcome = judged(system, p.m_app, record, end.exitCode);
+        if (isThere(outcome.result) && outcome.oldFolder.isEmpty()) outcome.oldFolder = p.m_oldFolder;
         system.reached(System::Point::Judged);
         p.removeFolder();
-        dropRecord(system, p.m_app, record, isThere(outcome.result));
+        dropRecord(system, p.m_app, record, true);
         return outcome;
     }
 };
@@ -329,7 +336,7 @@ Recovery recover(System &system, const RecoveryNews &news)
                     } else {
                         outcome = judged(system, app, p.record, exitCode);
                         system.removeRunFolder(p.record.folder);
-                        dropRecord(system, app, p.record, isThere(outcome->result));   // before its lock goes, with p
+                        dropRecord(system, app, p.record, true);   // before its lock goes, with p
                     }
                     owned.remove(p.record.folder);
                 }

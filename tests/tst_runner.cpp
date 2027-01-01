@@ -136,9 +136,16 @@ public:
         return {{QStringLiteral("setup.tmp")}, true};
     }
     bool uninstallerUnknown = false;             // someone's uninstaller runs that we may not look at
-    OpenPrograms openUninstallers(const QString &, const QString &) const override
+    OpenPrograms openUninstallers(const QString &, const QString &, quint64) const override
     {
         return uninstallerUnknown ? OpenPrograms{{}, false} : openPrograms(QStringLiteral("/runs/run-"));
+    }
+    bool oldDriveGone = false;
+    Remains remains(const QString &uninstaller) const override
+    {
+        Remains r;
+        r.known = false;
+        return oldDriveGone ? r : System::remains(uninstaller);
     }
     std::optional<QStringList> planned = QStringList();
     std::optional<QStringList> plannedChanges() const override { return planned; }
@@ -1044,7 +1051,14 @@ private slots:
             QVERIFY(QFile::copy(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/ping.exe"), elsewhere));
             second.start(elsewhere, {QStringLiteral("-n"), QStringLiteral("60"), QStringLiteral("127.0.0.1")});
             QVERIFY(second.waitForStarted());
-            QVERIFY(!real.openUninstallers(exe, {}).known);
+            const QString ours = data() + QStringLiteral("/runs/run-gone");
+            QVERIFY(!real.openUninstallers(exe, ours, 1).known);
+            // but one that ran before ours was started isn't ours
+            FILETIME now{};
+            GetSystemTimeAsFileTime(&now);
+            QVERIFY(real.openUninstallers(exe, ours, (quint64(now.dwHighDateTime) << 32) | now.dwLowDateTime).none());
+            // and once ours is known to be over, no name says anything any more
+            QVERIFY(real.openUninstallers(exe, {}, 0).none());
             second.kill();
             second.waitForFinished();
             // but in another run folder of ours it is another app's
@@ -1056,12 +1070,23 @@ private slots:
             QProcess theirs;
             theirs.start(other, {QStringLiteral("-n"), QStringLiteral("60"), QStringLiteral("127.0.0.1")});
             QVERIFY(theirs.waitForStarted());
-            QVERIFY(real.openUninstallers(exe, {}).none());
+            QVERIFY(real.openUninstallers(exe, data() + QStringLiteral("/runs/run-gone"), 1).none());
             theirs.kill();
             theirs.waitForFinished();
         }
         // but while this app is being removed, it may be ours with other rights
-        QVERIFY(!real.openUninstallers(QDir::toNativeSeparators(folder + QStringLiteral("/unins000.exe")), {}).known);
+        const QString exe = QDir::toNativeSeparators(folder + QStringLiteral("/unins000.exe"));
+        QVERIFY(!real.openUninstallers(exe, data() + QStringLiteral("/runs/run-gone"), 1).known);
+        QVERIFY(real.openUninstallers(exe, {}, 0).none());
+        // the exact file always counts
+        QVERIFY(QFile::remove(folder + QStringLiteral("/unins000.exe")));
+        QVERIFY(QFile::copy(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/ping.exe"), folder + QStringLiteral("/unins000.exe")));
+        QProcess itself;
+        itself.start(folder + QStringLiteral("/unins000.exe"), {QStringLiteral("-n"), QStringLiteral("60"), QStringLiteral("127.0.0.1")});
+        QVERIFY(itself.waitForStarted());
+        QVERIFY(!real.openUninstallers(exe, {}, 0).names.isEmpty());
+        itself.kill();
+        itself.waitForFinished();
     }
 
     void aRecordThatIsBeingReadGoesAllTheSame()
@@ -1185,7 +1210,11 @@ private slots:
         row("list unreadable", inv({}, QStringLiteral("x")), "", Result::CantCheck);
         row("folder unreadable", none, "?", Result::CantCheck);
         row("installed again", inv({entry(Scope::User, QStringLiteral("1.0.0"), 2)}), "fed", Result::InstalledAgain);
-        row("installed for everyone meanwhile", inv({entry(Scope::Machine, QStringLiteral("1.0.0"), 2)}), "", Result::InstalledAgain);
+        row("installed again, the old drive is gone", inv({entry(Scope::User, QStringLiteral("1.0.0"), 2)}), "?", Result::InstalledAgain);
+        const InstalledApp everyones = entry(Scope::Machine, QStringLiteral("1.0.0"), 2);      // doesn't touch this user's files
+        row("removed, and installed for everyone", inv({everyones}), "", Result::Removed);
+        row("stopped halfway, and installed for everyone", inv({everyones}), "fed", Result::RemovalUnfinished);
+        row("nothing happened, and installed for everyone", inv({entry(Scope::User, QStringLiteral("1.0.0"), 1), everyones}), "fed", Result::NotRemoved);
         row("nothing happened", there, "fed", Result::NotRemoved);
         row("only the entry", there, "", Result::EntryLeft);
         row("the entry, no uninstaller", there, "fd", Result::EntryLeft);
@@ -1682,6 +1711,85 @@ private slots:
         QVERIFY(s.recordedApps().isEmpty());
     }
 
+    void theSecondQuestionNeedsNoOldDrive()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        stopHalfway(w, folder);
+        TestSystem s(data(), w);
+        InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+        r.personWantsRepair = true;
+        w.installs = [](World &x) { x.exitCode = 0; x.entries.entries = {entry(Scope::User, QStringLiteral("1.0.0"), 5)}; };
+        auto p = prepare(s, r);
+        QVERIFY(!refusal(p));
+        QCOMPARE(int(std::get<Outcome>(run(s, std::move(std::get<PreparedInstall>(p)))).result), int(Result::Installed));
+        s.oldDriveGone = true;
+        const auto outcomes = recover(s).outcomes;
+        QCOMPARE(int(outcomes.at(0).result), int(Result::KeepOrRemove));
+        QVERIFY(outcomes.at(0).oldFolder.endsWith(QFileInfo(folder).fileName()));
+        r.personWantsRepair = false;
+        QVERIFY(!refusal(prepare(s, r)));                                 // and updates go on
+    }
+
+    void anInstallForEveryoneIsNoAnswer()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        stopHalfway(w, folder);
+        TestSystem s(data(), w);
+        w.entries.entries = {entry(Scope::Machine, QStringLiteral("1.0.0"), 7)};
+        QCOMPARE(int(refusal(prepare(s, requestFor(m_download, QStringLiteral("1.0.0")))).value_or(Refusal::Busy)), int(Refusal::InstalledForAll));
+        QCOMPARE(s.recordedApps().size(), qsizetype(1));
+        const auto outcomes = recover(s).outcomes;
+        QCOMPARE(int(outcomes.at(0).result), int(Result::RemovalUnfinished));
+        QCOMPARE(s.recordedApps().size(), qsizetype(1));                  // this user's old files are still known
+        w.entries.entries.clear();
+        w.installs = [&](World &x) { allGoes(x, folder); };
+        QCOMPARE(removed(s), ::result(Result::Removed));
+    }
+
+    // Whatever our repair's result was: if the app is there again, it may be our doing, and the question is due.
+    void aRepairThatCouldntBeCheckedIsStillOurs()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app");
+        stopHalfway(w, folder);
+        TestSystem s(data(), w);
+        InstallRequest r = requestFor(m_download, QStringLiteral("1.0.0"));
+        r.personWantsRepair = true;
+        w.installs = [&](World &x) { x.exitCode = 0; x.entries.entries = {appIn(folder, 5)}; x.entries.error = QStringLiteral("no"); };
+        auto p = prepare(s, r);
+        QVERIFY(!refusal(p));
+        QCOMPARE(int(std::get<Outcome>(run(s, std::move(std::get<PreparedInstall>(p)))).result), int(Result::CantCheck));
+        w.entries.error.clear();
+        QCOMPARE(int(recover(s).outcomes.at(0).result), int(Result::KeepOrRemove));
+    }
+
+    void installedAgainElsewhereNamesTheOldFolder()
+    {
+        World w;
+        const QString folder = data() + QStringLiteral("-app"), name = QFileInfo(folder).fileName();
+        stopHalfway(w, folder);
+        TestSystem s(data(), w);
+        const QByteArray record = s.readRecord(kApp).bytes;
+        w.entries.entries = {entry(Scope::User, QStringLiteral("2.0.0"), 7)};
+        const auto outcomes = recover(s).outcomes;
+        QCOMPARE(int(outcomes.at(0).result), int(Result::InstalledAgain));
+        QVERIFY(outcomes.at(0).oldFolder.endsWith(name));
+        QVERIFY(s.saveRecord(kApp, record));
+        // without a new start of the manager: told with the install's result, and not lost by a refusal before that
+        QCOMPARE(int(refusal(prepare(s, requestFor(m_download, QStringLiteral("1.0.0")))).value_or(Refusal::Busy)), int(Refusal::Older));
+        QCOMPARE(s.recordedApps().size(), qsizetype(1));
+        w.entries.entries = {entry(Scope::User, QStringLiteral("1.0.0"), 7)};
+        w.installs = [](World &x) { x.exitCode = 0; x.entries.entries = {entry(Scope::User, QStringLiteral("1.0.0"), 9)}; };
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        QVERIFY(!refusal(p));
+        const Outcome o = std::get<Outcome>(run(s, std::move(std::get<PreparedInstall>(p))));
+        QCOMPARE(int(o.result), int(Result::Installed));
+        QVERIFY(!o.removalWaits && o.oldFolder.endsWith(name));
+        QVERIFY(s.recordedApps().isEmpty());
+    }
+
     // Windows brings the old entry back (power cut, System Restore): the app isn't there again, its removal is still halfway.
     void theOldEntryComesBack()
     {
@@ -1758,6 +1866,7 @@ private slots:
     // The rule itself has its own tests; here, that both ways into a removal ask it.
     void anotherAppInTheFolderRefusesTheRemoval()
     {
+        if (qEnvironmentVariable("ICESUITE_TEST_MAY_CHANGE_SYSTEM") != u"1") QSKIP("writes to Windows' list of installed apps; CI only");
         World w;
         const QString folder = data() + QStringLiteral("-app"), inner = QDir::toNativeSeparators(folder + QStringLiteral("/other"));
         const QString key = QStringLiteral("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\icesuite-made-up-test");

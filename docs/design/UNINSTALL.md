@@ -66,18 +66,23 @@ programs don't count, so starting the app again can't make this endless.
 may be ours, or anyone else's: Inno gives every uninstaller's second program that name. So **the disk decides**. If the entry,
 the `.dat` and the `.exe` are gone, the app is removed, whoever else is running. "Can't tell" counts only while one of these
 three is left. The folder doesn't count: a file of the person's own may keep it. An `_unins.tmp` that we can look at, but that
-runs from a folder that isn't ours, counts as "can't tell" too.
+runs from a folder that isn't ours, counts as "can't tell" too, unless it started before our uninstaller did.
+
+**Once the uninstaller is known to be over** (a removal that wasn't finished, looked at again later), names say nothing any more.
+Only a program that runs from that exact uninstaller file counts then. Otherwise another program's open uninstaller would
+make the manager say "restart your PC".
 
 ## 5. The result
 Inno removes the entry **first**, then the files, then the `.dat`, then the `.exe`. So a missing entry alone proves nothing.
-Judged from entry, `.dat`, `.exe` and folder at the recorded paths, in this order. Entries are compared across all of Windows'
-lists: one for all users that appears is a different entry, not "no entry".
+Judged from entry, `.dat`, `.exe` and folder at the recorded paths, in this order. **Only this user's entry counts.** One for all
+users that appears meanwhile is another install, which doesn't touch this user's files.
 
 | What is there | Result | Offered |
 |---|---|---|
-| Entry or folder can't be read, or the drive is gone | Can't check | restart, look again |
+| The entry can't be read | Can't check | restart, look again |
 | The entry, the `.dat` or the `.exe` is left, and it can't be told whether the uninstaller still runs | Can't check | restart, look again |
-| An entry that differs from the one before | Someone installed it again: not judged, no retry | nothing |
+| An entry that differs from the one before, even if the old drive is gone | Someone installed it again: not judged, no retry | nothing |
+| The folder can't be read, or the drive is gone | Can't check | restart, look again |
 | Same entry, `.exe` and `.dat` there | Wasn't removed completely (some files may be gone) | try again |
 | Same entry, `.exe` or `.dat` gone | Windows' entry was left behind | repair, then remove |
 | No entry, `.dat` there | **Wasn't finished** | finish removing; if that can't run, repair |
@@ -113,12 +118,21 @@ them back and then remove it properly." After the repair the person chooses: **r
   unfinished uninstall is there again afterwards. It goes when the removal succeeds, or when the person keeps the
   repaired app.
 - **When an unfinished uninstall's app is there again** (coordinating session, 31 Dec; the owner may overrule):
-  - **Installed again by hand:** that is the answer. The record goes, and nobody is asked.
-  - **After our own repair:** "Remove *App*, or keep it?", right away and once more at the next start. No answer then means keep.
+  - **Installed again by hand:** that is the answer. The record goes, and nobody is asked. If the old files lie in another folder,
+    the result names it, for information.
+  - **Installed for all users by hand:** no answer. The record stays, because that install doesn't touch the old files. The
+    manager can't finish the removal beside it, so what helps is Windows' list, or forgetting the removal.
+  - **After our own repair, whatever its result was:** "Remove *App*, or keep it?", right away and once more at the next start. No answer then means keep.
     Until the question at the next start, an update is refused with this reason. If the old files lie in another folder, the
     question names it: after "keep", nobody remembers it.
   - **Windows brought the old entry back** (a power cut, System Restore): the app isn't there again. It counts as not removed
     completely, or as an entry left behind.
+- **What the window must say or do** (security review of #11):
+  - **"Keep" at the second question** needs no `forgetRemoval()`: the record is gone already. The call would return false, which
+    must not show as an error.
+  - **`mayClose()` can stay false after "can't tell"**, if Windows would end the uninstaller with the manager. Then the window says
+    why it stays open and what ends that: "IceSuite Manager can't tell whether *App* is still being removed. Closing it now could
+    stop that halfway. If nothing has happened for a while, restart your PC."
 - `recover()` treats both kinds alike: finished ones first, the rest side by side.
 
 ## 7. Deletions planned for the next restart

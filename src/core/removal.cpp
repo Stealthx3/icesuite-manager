@@ -17,6 +17,7 @@ struct Checked {
     Inventory before;
     QString uninstaller, version;
     bool finishes = false;
+    Inventory beforeTheFirstTry;                 // finishing only
     QByteArray earlier;                          // the record of a removal that stopped halfway, if there is one
     std::unique_ptr<VerifiedFile> exe, dat;
 };
@@ -54,6 +55,7 @@ std::variant<Checked, Refused> check(System &system, const QString &app, bool pe
     QString location;
     if (c.before.entries.isEmpty()) {                     // no entry to go by: what we wrote down, with the same checks
         c.finishes = true;
+        c.beforeTheFirstTry = unfinished->before;
         c.version = unfinished->version;
         named = unfinished->uninstaller;
         location = QFileInfo(named).path();
@@ -88,10 +90,12 @@ std::variant<Checked, Refused> check(System &system, const QString &app, bool pe
     return c;
 }
 
-// Nothing was started after all: an earlier unfinished removal is there again.
+// Nothing was started after all: an earlier unfinished removal is there again. If that can't be written, the new record stays,
+// and recover() comes to the same answer; without any, nobody would know where the files are.
 void putBack(System &system, const QString &app, const QByteArray &earlier)
 {
-    if (earlier.isEmpty() || !system.saveRecord(app, earlier)) system.removeRecord(app);
+    if (earlier.isEmpty()) system.removeRecord(app);
+    else system.saveRecord(app, earlier);
 }
 
 } // namespace
@@ -157,7 +161,7 @@ std::variant<Outcome, Refused> runRemoval(System &system, PreparedRemoval &&remo
     record.kind = Record::Kind::Removal;
     record.version = c.version;
     record.folder = folder->name;
-    record.before = c.before;
+    record.before = c.finishes ? c.beforeTheFirstTry : c.before;   // the old entry may come back: it isn't a new one then
     record.uninstaller = c.uninstaller;
     record.processId = process.id();
     record.processStart = process.startTime();
@@ -205,6 +209,14 @@ Watch watchRemoval(System &system, InstallerProcess *process, const QString &app
                  });
 }
 
+QString oldFolderOf(const Record &removal, const Inventory &now)
+{
+    const QString old = folderOf(removal.uninstaller);
+    for (const InstalledApp &a : now.entries)              // the same folder: each lies in the other
+        if (!inFolder({a.location}, old).isEmpty() && !inFolder({old}, a.location).isEmpty()) return {};
+    return old;
+}
+
 Outcome settleRemoval(System &system, const QString &app, const Record &record, std::optional<quint32> exitCode)
 {
     Remains left = system.remains(record.uninstaller);
@@ -212,10 +224,21 @@ Outcome settleRemoval(System &system, const QString &app, const Record &record, 
         system.pause(100);
         left = system.remains(record.uninstaller);
     }
-    Outcome o{judgeRemoval(record.before, system.installed(app), left), app, record.version, exitCode, Record::Kind::Removal};
-    // an unfinished one whose app was installed again, by our repair or by hand: the person decides
-    if (o.result == Result::InstalledAgain && record.unfinished) o.result = Result::KeepOrRemove;
-    o.removalWaits = o.result == Result::RemovalUnfinished || o.result == Result::KeepOrRemove;
+    // Inno Setup's second program deletes the .exe half a second after everything else. We may not have seen that program.
+    Inventory now = system.installed(app);
+    for (int i = 0; i < 50 && now.isKnown() && now.entries.isEmpty() && left.known && left.exe && !left.dat && !system.stopped(); ++i) {
+        system.pause(100);
+        left = system.remains(record.uninstaller);
+        now = system.installed(app);
+    }
+    Outcome o{judgeRemoval(record.before, now, left), app, record.version, exitCode, Record::Kind::Removal};
+    // Installed again by hand, that is an answer. After our own repair this is the second and last question; the record goes,
+    // so no answer means that the app stays. It can still be removed through its entry.
+    if (o.result == Result::InstalledAgain && record.repaired) {
+        o.result = Result::KeepOrRemove;
+        o.oldFolder = oldFolderOf(record, now);
+    }
+    o.removalWaits = o.result == Result::RemovalUnfinished;
     if (o.result == Result::RemovedFilesLeft) {
         const auto planned = system.plannedChanges();
         o.restart = !planned || !inFolder(*planned, folderOf(record.uninstaller)).isEmpty();
@@ -229,10 +252,7 @@ Outcome settleRemoval(System &system, const QString &app, const Record &record, 
         kept.folder.clear();
         kept.processId = 0;
         kept.processStart = 0;
-        if (o.removalWaits) {
-            kept.unfinished = true;
-            kept.before = {};
-        }
+        if (o.removalWaits) kept.unfinished = true;
         if (kept.toBytes() != record.toBytes() && !system.saveRecord(app, kept.toBytes())) return o;
         system.removeRunFolder(record.folder);
     } else {

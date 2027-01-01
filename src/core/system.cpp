@@ -311,7 +311,8 @@ Inventory System::installed(const QString &app) const { return findInstalled(app
 namespace {
 // Looks at every running program. `ours` gets real paths. One that we may not look at makes the answer "can't say" when its
 // name is among the suspects; most of those are Windows' own or another account's.
-OpenPrograms lookAtPrograms(const std::function<bool(const QString &)> &ours, const QSet<QString> &suspects, bool suspectAll)
+OpenPrograms lookAtPrograms(const std::function<bool(const QString &)> &ours, const QSet<QString> &suspects, bool suspectAll,
+                            const std::function<bool(const QString &)> &maybeOurs = {})
 {
     const Handle all(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
     PROCESSENTRY32W e{};
@@ -326,6 +327,7 @@ OpenPrograms lookAtPrograms(const std::function<bool(const QString &)> &ours, co
         if (!program.isEmpty() && ours(program)) found.names << name;
         // our installer looks like this once it was given another account's rights, and an app that is open in another account
         else if (program.isEmpty() && (suspectAll || suspects.contains(name.toLower()))) unseen = true;
+        else if (!program.isEmpty() && maybeOurs && maybeOurs(program)) unseen = true;
     } while (Process32NextW(all.get(), &e));
     found.known = GetLastError() == ERROR_NO_MORE_FILES && !unseen;
     found.names.removeDuplicates();
@@ -356,9 +358,13 @@ OpenPrograms System::openUninstallers(const QString &uninstaller, const QString 
     const QString in = runFolder.isEmpty() ? QString() : realFolder(runFolder, &missing);
     if (in.isEmpty() && !missing && !runFolder.isEmpty()) return {{}, false};
     const QString program = QDir::toNativeSeparators(uninstaller);
+    bool noRuns = false;
+    const QString runs = realFolder(m_data + QStringLiteral("/runs"), &noRuns);
     return lookAtPrograms([&](const QString &p) {
         return p.compare(program, Qt::CaseInsensitive) == 0 || (!in.isEmpty() && p.startsWith(in, Qt::CaseInsensitive));
-    }, {QFileInfo(uninstaller).fileName().toLower(), QStringLiteral("_unins.tmp")}, false);
+    }, {QFileInfo(uninstaller).fileName().toLower(), QStringLiteral("_unins.tmp")}, false, [&](const QString &p) {
+        return p.endsWith(u"\\_unins.tmp", Qt::CaseInsensitive) && (runs.isEmpty() || !p.startsWith(runs, Qt::CaseInsensitive));
+    });
 }
 
 Remains System::remains(const QString &uninstaller) const
@@ -393,17 +399,20 @@ QString knownFolder(const KNOWNFOLDERID &id)
     CoTaskMemFree(p);
     return path;
 }
-// Where every listed app says it is, except this one.
-QStringList otherApps(const QString &app)
+// Where every listed app says it is, except this one. Nothing when a list can't be read to its end.
+std::optional<QStringList> otherApps(const QString &app)
 {
     QStringList l;
     const struct { HKEY root; REGSAM view; } places[] = {{HKEY_CURRENT_USER, KEY_WOW64_64KEY}, {HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY}, {HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY}};
     for (const auto &p : places) {
         HKEY list = nullptr;
-        if (RegOpenKeyExW(p.root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, KEY_READ | p.view, &list) != ERROR_SUCCESS) continue;
-        wchar_t key[256];
-        for (DWORD i = 0, n = 256; RegEnumKeyExW(list, i, key, &n, nullptr, nullptr, nullptr, nullptr) != ERROR_NO_MORE_ITEMS; ++i, n = 256) {
-            if (n >= 256 || QString::fromWCharArray(key, int(n)).compare(uninstallKeyFor(app), Qt::CaseInsensitive) == 0) continue;
+        const LSTATUS opened = RegOpenKeyExW(p.root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, KEY_READ | p.view, &list);
+        if (opened == ERROR_FILE_NOT_FOUND) continue;      // this list doesn't exist
+        if (opened != ERROR_SUCCESS) return std::nullopt;
+        wchar_t key[256];                                  // the longest name a key can have
+        LSTATUS more = ERROR_SUCCESS;
+        for (DWORD i = 0, n = 256; (more = RegEnumKeyExW(list, i, key, &n, nullptr, nullptr, nullptr, nullptr)) == ERROR_SUCCESS; ++i, n = 256) {
+            if (QString::fromWCharArray(key, int(n)).compare(uninstallKeyFor(app), Qt::CaseInsensitive) == 0) continue;
             std::vector<wchar_t> text(32768);
             DWORD bytes = DWORD(text.size() * sizeof(wchar_t));
             if (RegGetValueW(list, key, L"InstallLocation", RRF_RT_REG_SZ, nullptr, text.data(), &bytes) != ERROR_SUCCESS) continue;
@@ -411,6 +420,7 @@ QStringList otherApps(const QString &app)
             if (!where.isEmpty()) l << where;
         }
         RegCloseKey(list);
+        if (more != ERROR_NO_MORE_ITEMS) return std::nullopt;
     }
     return l;
 }
@@ -435,7 +445,9 @@ QString System::folderNotAllowed(const QString &folder, const QString &app) cons
         if (!p.isEmpty() && holds(p)) return QStringLiteral("it is a folder that many programs share");
     bool missing = false;
     if (const QString w = realFolder(windows, &missing); w.isEmpty() || mine.startsWith(w, Qt::CaseInsensitive)) return QStringLiteral("it is in Windows' own folder");
-    for (const QString &p : otherApps(app))
+    const auto others = otherApps(app);
+    if (!others) return QStringLiteral("Windows' list of installed apps couldn't be read");
+    for (const QString &p : *others)
         if (QDir::isAbsolutePath(p) && !p.startsWith(u"\\\\") && holds(p)) return QStringLiteral("another app is in it");
     return {};
 }
@@ -664,8 +676,12 @@ std::unique_ptr<InstallerProcess> System::findProcess(quint32 id, quint64 startT
 bool System::saveRecord(const QString &app, const QByteArray &json)
 {
     if (uninstallKeyFor(app).isEmpty() || !QDir().mkpath(m_data + QStringLiteral("/records"))) return false;
-    QSaveFile f(m_data + QStringLiteral("/records/%1.json").arg(app));       // written beside it, flushed, then renamed
-    return f.open(QIODevice::WriteOnly) && f.write(json) == json.size() && f.commit();
+    for (int i = 0; i < 20; ++i) {                                           // another program may have it open for a moment
+        if (i > 0) Sleep(50);
+        QSaveFile f(m_data + QStringLiteral("/records/%1.json").arg(app));   // written beside it, flushed, then renamed
+        if (f.open(QIODevice::WriteOnly) && f.write(json) == json.size() && f.commit()) return true;
+    }
+    return false;
 }
 
 QStringList System::recordedApps() const

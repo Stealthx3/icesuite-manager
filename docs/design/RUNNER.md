@@ -65,7 +65,8 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
    - **The rule for that confirmation (`personSaysClosed`):** only the answer to that one question sets it, for that one
      install. It is never stored, never taken from the command line, and never used for "update all". It doesn't help
      against an app that is seen open.
-   - **"Update all" can't ask,** so it skips such apps and names them.
+   - **"Update all" can't ask,** so it skips such apps and names them. The same goes for the other questions: "restart first"
+     (files planned for deletion), "removal unfinished", and "remove it or keep it?" after a repair.
 4. **Make a private folder** in the manager's own data folder, named `run-` and 32 random hex digits. It has two folders:
    `setup` for the installer and nothing else, and `temp` for what the installer unpacks. Copy the download in, checking
    that neither is a link. The copy is called `installer-` and the first 8 digits of the folder's name, and Inno names its
@@ -137,7 +138,7 @@ and the calls come from the worker thread. Closing the window ends the waiting, 
 
 **What can't be sorted out is named.** If a record can't be opened, or it can't be told whether its installer or uninstaller still runs, the
 person sees at once: "An earlier install or removal of *App* couldn't be checked. Restart your PC, then open IceSuite Manager again."
-If a newer manager wrote the record, a restart doesn't help, so it says: "A newer IceSuite Manager started an install of *App*.
+If a newer manager wrote the record, a restart doesn't help, so it says: "A newer IceSuite Manager started an install or removal of *App*.
 Update IceSuite Manager to finish it." That record and its folder are left alone.
 
 The record is removed before the app's lock is released, and read again once the lock is held, so two managers can't judge or

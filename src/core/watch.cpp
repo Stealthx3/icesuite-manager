@@ -26,7 +26,12 @@ Watch::State Watch::look(const System &system, int waitMs)
     return ++m_unknown < kUnknownLooks ? State::Running : State::CantTell;
 }
 
-bool endsWithTheSession(const System &) { return false; }
+bool endsWithTheSession(const System &system)
+{
+    for (int waited = 0; system.sessionMayEnd() && !system.stopped() && waited < kSessionEndsWithinMs; waited += kLookEveryMs)
+        system.pause(kLookEveryMs);
+    return system.sessionMayEnd() && system.stopped();
+}
 
 End waitUntilOver(System &system, InstallerProcess &process, Watch watch, const std::function<void()> &stillRunning)
 {

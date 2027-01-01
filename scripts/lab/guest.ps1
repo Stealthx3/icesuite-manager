@@ -101,7 +101,8 @@ function Elevated([string]$as, [string]$file, [string[]]$arguments) {
 # Programs of this visit: from its folder, from the apps' and the manager's folders, of the two accounts, and uninstallers' second
 # programs in this account's TEMP.
 function OurPrograms {
-  $places = "$root\*", "$env:LOCALAPPDATA\IceSuite Manager Lab\*", '*\icesuite-live-*\*', 'C:\Users\icesuite-std*\*', 'C:\Users\icesuite-adm*\*', "$env:TEMP\*\_unins.tmp"
+  $places = "$root\*", "$env:LOCALAPPDATA\IceSuite Manager Lab\*", '*\icesuite-live-*\*', "$env:TEMP\*\_unins.tmp"
+  $places += $accounts | ForEach-Object { Join-Path (Split-Path -Parent $env:USERPROFILE) "$_*\*" }
   Get-Process | Where-Object { $p = $_; $p.Name -match '^installer-[0-9a-f]{8}' -or ($p.Path -and @($places | Where-Object { $p.Path -like $_ })) }
 }
 # What the visit could change, one line each: written down before its first change and compared at its end.

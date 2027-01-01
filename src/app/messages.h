@@ -31,6 +31,8 @@ struct Message {
     QString text;
     QString folder;                    // where old files may still be. Never in the text, never in a report
     QList<Offer> offers;
+    bool isError = false;              // something went wrong; not a question, and not something to wait for
+    bool isCareful = false;            // it deletes, or installs something older: the keyboard starts on the no
     bool isEmpty() const { return text.isEmpty(); }
 };
 
@@ -49,12 +51,14 @@ Message about(const icesuite::Refused &no, const Situation &at);
 Message about(const icesuite::Outcome &outcome, const Situation &at);
 Message about(const icesuite::Unresolved &unresolved, const QString &name);
 
-// Before anything starts. `installed`: the version that is there, if that is known.
+// Before anything starts. `installed`: the version that is there, if that is known. `isSigned`: as the channel's list says; the
+// verifier checks that.
 enum class Install { New, Update, Repair, RepairToRemove };
-Message askToInstall(Install what, const QString &name, const QString &version, const QString &installed);
+Message askToInstall(Install what, const QString &name, const QString &version, const QString &installed, bool isSigned);
 Message askToRemove(const QString &name, const QString &installed);
 Message stillThere(const QString &name);                 // an earlier installer or uninstaller that doesn't end
 Message notCheckedYet(const QString &name);              // an old record, before recovery has looked at it
+Message notLookedAt(const QString &name);                // recovery left it out, because something else held it
 Message cantForget(const QString &name, const icesuite::Refused &no);
 Message cantDownload(const QString &name, const QString &reason);
 enum class Listing { Known, Loading, Unreachable };      // what is known of the channel's list, or of this app's part of it

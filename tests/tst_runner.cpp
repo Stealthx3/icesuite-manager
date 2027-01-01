@@ -783,6 +783,27 @@ private slots:
         QCOMPARE(outcomes[1].app, kApp);
     }
 
+    void itSaysWhichWereSkippedAndWhichItWaitsFor()
+    {
+        const QString busy = QStringLiteral("icesuite-busy"), newer = QStringLiteral("icesuite-newer");
+        World w;
+        crashDuringInstall(w);
+        TestSystem s(data(), w), other(data(), w);
+        QVERIFY(s.saveRecord(busy, s.readRecord(kApp).bytes) && s.saveRecord(newer, "{\"format\": 9}"));
+        const auto lock = other.lockApp(busy);
+        w.timeouts = 1000000;
+        QStringList skipped, waitedFor, told;
+        int times = 0;
+        RecoveryNews news;
+        news.unresolved = [&](const Unresolved &u) { told << u.app; };
+        news.stillRunning = [&](const QString &) { s.stopWaiting(); };
+        news.looked = [&](const QStringList &a, const QStringList &b) { skipped = a; waitedFor = b; ++times; QCOMPARE(told, QStringList{newer}); };
+        (void)recover(s, news);
+        QCOMPARE(times, 1);
+        QCOMPARE(skipped, QStringList{busy});
+        QCOMPARE(waitedFor, QStringList{kApp});
+    }
+
     void whatCantBeSortedOutIsToldAtOnce()
     {
         const QString newer = QStringLiteral("icesuite-newer");

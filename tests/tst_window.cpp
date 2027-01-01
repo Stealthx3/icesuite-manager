@@ -4,16 +4,20 @@
 #include "fakework.h"
 #include "signout.h"
 
+#include <QAccessible>
 #include <QDir>
+#include <QFile>
 #include <QImage>
 #include <QNetworkAccessManager>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlProperty>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
 
@@ -47,6 +51,13 @@ struct Entry {
 };
 QString choice(Choice c) { return QStringLiteral("choice-%1-%2").arg(kApp).arg(int(c)); }
 
+// What a screen reader is told to say at once.
+QStringList announced;
+void listen(QAccessibleEvent *e)
+{
+    if (e->type() == QAccessible::Announcement) announced << static_cast<QAccessibleAnnouncementEvent *>(e)->message();
+}
+
 // The window as the program opens it, but with the fixture channel and the stand-in.
 struct Shown {
     Entry entry;
@@ -64,11 +75,11 @@ struct Shown {
     QQuickWindow *window = nullptr;
     std::optional<SignOutNotice> signOut;
 
-    bool open()
+    bool open(const QString &channel = QStringLiteral(FIXTURES_DIR "/channel"))
     {
         work.installs = [this](const InstallRequest &r, const std::function<void()> &) -> Work::Done { entry.set(r.release.version); return Outcome{Result::Installed, r.app, r.release.version, 0}; };
         work.removes = [this](const RemovalRequest &r, const std::function<void()> &) -> Work::Done { entry.list.remove(uninstallKeyFor(r.app)); entry.list.sync(); return Outcome{Result::Removed, r.app, {}, 0, Record::Kind::Removal}; };
-        client.setChannelRoot(sourceFromText(QStringLiteral(FIXTURES_DIR "/channel")));
+        client.setChannelRoot(sourceFromText(channel));
         QObject::connect(&actions, &Actions::installedChanged, &catalog, &CatalogModel::lookAgain);
         QObject::connect(&engine, &QQmlEngine::warnings, &engine, [this](const QList<QQmlError> &all) { for (const QQmlError &e : all) warnings << e.toString(); });
         engine.rootContext()->setContextProperty(QStringLiteral("actions"), &actions);
@@ -100,6 +111,21 @@ struct Shown {
         QTest::mouseClick(window, Qt::LeftButton, {}, at);
         return true;
     }
+    // Where the keyboard is: the name of the item, or of the nearest one around it that has a name.
+    QString focus() const
+    {
+        for (QQuickItem *i = window->activeFocusItem(); i; i = i->parentItem())
+            if (!i->objectName().isEmpty()) return i->objectName();
+        return {};
+    }
+    bool activate() const { window->requestActivate(); return QTest::qWaitForWindowActive(window); }
+    void key(Qt::Key k) const { QTest::keyClick(window, k); }
+    bool tabTo(const QString &name) const
+    {
+        for (int i = 0; i < 30 && focus() != name; ++i) key(Qt::Key_Tab);
+        return focus() == name;
+    }
+    bool settled(const QString &name) const { return QTest::qWaitFor([&] { QQuickItem *b = button(name); return b && b->isEnabled(); }); }
     // once the button takes clicks
     bool click(const QString &name) const
     {
@@ -173,6 +199,168 @@ private slots:
         w.window->close();
         QVERIFY(!w.window->isVisible() && w.work.stopped);
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join(u'\n')));
+    }
+
+    // From the list to the question, its answer, the result and back, without the mouse.
+    void withTheKeyboardOnly()
+    {
+        Shown w;
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        QVERIFY(w.activate());
+        const QString action = QStringLiteral("action-") + kApp, text = QStringLiteral("text-") + kApp, start = choice(Choice::Start), close = choice(Choice::Dismiss);
+        QTRY_VERIFY(w.button(action));
+        for (const Qt::Key yes : {Qt::Key_Return, Qt::Key_Space}) {
+            const QString did = yes == Qt::Key_Return ? QStringLiteral("install ") : QStringLiteral("remove ");
+            const QString asks = yes == Qt::Key_Return ? action : QStringLiteral("remove-") + kApp;
+            w.work.clear();
+            QVERIFY2(w.tabTo(asks), qPrintable(w.focus()));
+            w.key(yes);
+            const bool careful = yes == Qt::Key_Space;   // removing: the keyboard starts on the no
+            QTRY_COMPARE(w.focus(), careful ? QStringLiteral("message-") + kApp : text);       // the question comes first, not its answer
+            w.key(Qt::Key_Return);
+            w.key(Qt::Key_Space);
+            QVERIFY(w.work.calls().isEmpty());
+            QVERIFY(w.settled(start));
+            if (careful) QTRY_COMPARE(w.focus(), close);
+            w.key(careful ? Qt::Key_Backtab : Qt::Key_Tab);
+            QCOMPARE(w.focus(), start);
+            w.key(yes);
+            QTRY_VERIFY(w.work.calls().join(u'\n').contains(did));
+            QTRY_VERIFY(w.button(close) && !w.button(start));
+            QTRY_COMPARE(w.focus(), text);               // the result takes its place
+            QVERIFY(w.settled(close));
+            w.key(Qt::Key_Tab);
+            QCOMPARE(w.focus(), close);
+            w.key(yes);
+            QTRY_VERIFY(!w.button(close));
+            QCOMPARE(w.focus(), QStringLiteral("name-") + kApp);        // back at the app, not nowhere
+            w.key(Qt::Key_Tab);
+            QCOMPARE(w.focus(), action);                 // and on from there
+        }
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join(u'\n')));
+    }
+
+    void aRiskyQuestionStartsOnTheNo()
+    {
+        Shown w;
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        QVERIFY(w.activate());
+        QAccessible::setActive(true);
+        const auto before = QAccessible::installUpdateHandler(listen);
+        announced.clear();
+        w.actions.askRemove(kApp);
+        const bool there = QTest::qWaitFor([&] { return w.focus() == choice(Choice::Dismiss); });
+        const QString heard = announced.join(u'\n');
+        QAccessible::installUpdateHandler(before);
+        QVERIFY2(there, qPrintable(w.focus()));
+        QVERIFY2(heard.contains(QStringLiteral("Remove IceSuite Hello Qt")), qPrintable(heard));       // or nobody would know what the no is for
+        auto *edge = w.button(choice(Choice::Dismiss))->property("background").value<QQuickItem *>();
+        QVERIFY(edge && QQmlProperty(edge, QStringLiteral("border.width")).read().toInt() >= 2);      // and it can be seen
+        w.key(Qt::Key_Return);
+        QTRY_VERIFY(w.actions.message(kApp).isEmpty());
+        QVERIFY(w.work.calls().isEmpty());
+    }
+
+    void anErrorIsMoreThanAColour()
+    {
+        Shown w;
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        QCOMPARE(w.label(QStringLiteral("status")), QStringLiteral("2 apps on the channel"));
+        w.work.installs = [](const InstallRequest &r, const std::function<void()> &) -> Work::Done { return Outcome{Result::Failed, r.app, r.release.version, 5}; };
+        w.actions.askInstall(kApp);
+        QVERIFY(!w.button(QStringLiteral("error-") + kApp));
+        w.actions.choose(kApp, w.actions.number(kApp), int(Choice::Start));
+        QTRY_VERIFY(w.button(choice(Choice::TryAgain)));
+        QCOMPARE(w.label(QStringLiteral("error-") + kApp), QStringLiteral("Error"));
+        QAccessibleInterface *i = QAccessible::queryAccessibleInterface(w.button(QStringLiteral("text-") + kApp));
+        QVERIFY(i);
+        QVERIFY2(i->text(QAccessible::Name).startsWith(QStringLiteral("Error: The install of")), qPrintable(i->text(QAccessible::Name)));
+    }
+
+    void aButtonThatHasJustMovedIgnoresKeys()
+    {
+        Shown w;
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        QVERIFY(w.activate());
+        const QString other = QStringLiteral("icesuite-hello-compose"), second = QStringLiteral("choice-%1-%2").arg(other).arg(int(Choice::Start));
+        w.actions.askRemove(other);
+        QVERIFY(w.settled(second));
+        QVERIFY2(w.tabTo(second), qPrintable(w.focus()));
+        w.actions.askInstall(kApp);                      // comes above it
+        w.key(Qt::Key_Return);
+        w.key(Qt::Key_Space);
+        QVERIFY(w.settled(second));
+        QCOMPARE(w.focus(), second);                     // and the keyboard is still there
+        w.actions.choose(kApp, w.actions.number(kApp), int(Choice::Dismiss));       // and it moves up
+        w.key(Qt::Key_Return);
+        w.key(Qt::Key_Space);
+        QVERIFY(w.work.calls().isEmpty());
+        QVERIFY(w.settled(second));
+        QCOMPARE(w.focus(), second);
+        for (const Qt::Key k : {Qt::Key_Return, Qt::Key_Space})                     // a key that is held down
+            for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+                QKeyEvent held(type, k, Qt::NoModifier, k == Qt::Key_Space ? QStringLiteral(" ") : QStringLiteral("\r"), true);
+                QCoreApplication::sendEvent(w.window, &held);
+            }
+        QVERIFY(w.work.calls().isEmpty());
+        w.key(Qt::Key_Return);
+        QTRY_VERIFY(w.work.calls().contains(QStringLiteral("remove ") + other));
+    }
+
+    void aScreenReaderHearsWhatIsNew()
+    {
+        Shown w;
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        QVERIFY(w.activate());
+        const QString other = QStringLiteral("icesuite-hello-compose");
+        QTRY_VERIFY(w.button(QStringLiteral("action-") + other));
+        const auto name = [&](const QString &item) {
+            QAccessibleInterface *i = QAccessible::queryAccessibleInterface(w.button(item));
+            return i ? i->text(QAccessible::Name) : QString();
+        };
+        QCOMPARE(name(QStringLiteral("action-") + kApp), QStringLiteral("Install IceSuite Hello Qt"));
+        QCOMPARE(name(QStringLiteral("action-") + other), QStringLiteral("Install IceSuite Hello Compose"));
+
+        QAccessible::setActive(true);
+        const auto before = QAccessible::installUpdateHandler(listen);
+        announced.clear();
+        w.work.installs = [&](const InstallRequest &r, const std::function<void()> &) -> Work::Done { w.waitForGo(); return Outcome{Result::Failed, r.app, r.release.version, 5}; };
+        w.actions.askInstall(other);
+        w.actions.choose(other, w.actions.number(other), int(Choice::Start));
+        QTRY_VERIFY(w.work.calls().join(u'\n').contains(QStringLiteral("install ")));
+        const bool here = w.tabTo(QStringLiteral("action-") + kApp);
+        w.go = true;                                     // the result comes while the person is at another app
+        QTRY_VERIFY(!w.actions.message(other).isEmpty());
+        QTest::qWait(50);
+        const QString at = w.focus(), heard = announced.join(u'\n');
+        QAccessible::installUpdateHandler(before);
+        QVERIFY(here);
+        QCOMPARE(at, QStringLiteral("action-") + kApp);  // it takes nobody away
+        QVERIFY2(heard.contains(QStringLiteral("Installing")) && heard.contains(QStringLiteral("didn't finish")), qPrintable(heard));
+    }
+
+    void withoutTheNetworkAnAppCanStillGo()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("windows")));
+        const QDir from(QStringLiteral(FIXTURES_DIR "/channel/windows"));
+        for (const QString &name : from.entryList(QDir::Files)) QVERIFY(QFile::copy(from.filePath(name), dir.filePath(QStringLiteral("windows/") + name)));
+        Shown w;
+        w.entry.set(QStringLiteral("0.1.1"));
+        QVERIFY2(w.open(dir.path()), qPrintable(w.warnings.join(u'\n')));
+        w.window->resize(900, 700);
+        QTRY_VERIFY(w.button(QStringLiteral("remove-") + kApp));
+        QVERIFY(!w.button(QStringLiteral("oldNotice")));
+        QVERIFY(QFile::remove(dir.filePath(QStringLiteral("windows/index.json"))));
+        QSignalSpy loaded(&w.client, &FeedClient::finished);
+        w.catalog.refresh();
+        QVERIFY(loaded.wait(20000));
+        QTRY_VERIFY(w.button(QStringLiteral("oldNotice")));
+        QVERIFY(w.catalog.status().contains(QStringLiteral("Couldn't load")));
+        QVERIFY(w.click(QStringLiteral("remove-") + kApp));
+        QVERIFY(w.click(choice(Choice::Start)));
+        QTRY_VERIFY(w.work.calls().contains(QStringLiteral("remove ") + kApp));
+        QTRY_VERIFY(!w.button(QStringLiteral("remove-") + kApp));
     }
 
     // With the messages that Windows sends, but without a real sign-out: that is for the lab guest.

@@ -36,3 +36,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   before it can be forgotten.
   While an app is being installed or removed, Windows is asked to hold a sign-out or shutdown, with the reason. The person can
   go on anyway; the record then stays for the next start. CI keeps pictures of the window.
+  The window works with the keyboard alone: a new question takes the keyboard from its app and is read first; someone at another
+  app only hears it. A button that has just appeared or moved takes no key, and neither does a key that is held down. The question before removing, or before an older version, starts on the no. Errors have a
+  sign and a heading, and are announced as errors. Row buttons
+  name their app for screen readers. "Try again" takes the channel's current list and asks anew when it offers another version.
+  Without the network the last list stays, marked as old, so that apps can still be removed. An administrator is refused before
+  anything is asked or fetched. While one old installer still runs, the others' state is told.

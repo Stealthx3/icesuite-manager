@@ -13,6 +13,7 @@ class CatalogModel : public QAbstractListModel
     Q_OBJECT
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(QString oldNotice READ oldNotice NOTIFY statusChanged)     // the list on screen is from an earlier refresh
     Q_PROPERTY(QString channel READ channel NOTIFY statusChanged)
     // Non-empty when the channel's source was overridden: shown in a banner for as long as the window is open.
     Q_PROPERTY(QString sourceNotice READ sourceNotice CONSTANT)
@@ -31,6 +32,7 @@ public:
     QString status() const { return m_status; }
     QString channel() const { return m_client->channel().name; }
     QString sourceNotice() const;
+    QString oldNotice() const;
 
     Q_INVOKABLE void refresh();
     icesuite::Inventory installed(const QString &app) const { return m_installed.value(app); }
@@ -46,11 +48,13 @@ signals:
 
 private:
     void setStatus(const QString &s);
+    void allChanged();
     void readInstalled(const QString &app);
     QString actionFor(const QString &app) const;
     QString installedText(const QString &app, const QString &offeredVersion) const;
     icesuite::FeedClient *m_client;
     QString m_status;
     bool m_failed = false;
+    QStringList m_rows;                                // the apps' ids, as the window has them
     QHash<QString, icesuite::Inventory> m_installed;   // read again with every refresh
 };

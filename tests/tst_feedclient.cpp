@@ -200,6 +200,41 @@ private slots:
         QCOMPARE(client.feeds().size(), qsizetype(2));
     }
 
+    // Without the network the last list stays, and says that it is an old one.
+    void aFailedRefreshKeepsTheLastList()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("windows")));
+        const QDir from(QStringLiteral(FIXTURES_DIR "/channel/windows"));
+        for (const QString &name : from.entryList(QDir::Files)) QVERIFY(QFile::copy(from.filePath(name), dir.filePath(QStringLiteral("windows/") + name)));
+        const QString index = dir.filePath(QStringLiteral("windows/index.json")), away = dir.filePath(QStringLiteral("away.json"));
+        QNetworkAccessManager nam;
+        FeedClient client(&nam);
+        client.setChannelRoot(QUrl::fromLocalFile(dir.path()));
+        QSignalSpy finished(&client, &FeedClient::finished), failed(&client, &FeedClient::failed);
+        client.refresh();
+        QVERIFY(finished.wait(10000));
+        QVERIFY(!client.isOld());
+        QCOMPARE(client.feeds().size(), qsizetype(2));
+
+        QVERIFY(QFile::rename(index, away));
+        client.refresh();
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(failed.count(), qsizetype(1));
+        QCOMPARE(client.index().apps.size(), qsizetype(2));
+        QCOMPARE(client.feeds().size(), qsizetype(2));
+        QVERIFY(client.isOld());
+
+        QVERIFY(QFile::rename(away, index));
+        client.refresh();
+        QVERIFY(finished.wait(10000));
+        QVERIFY(!client.isOld());
+        QCOMPARE(client.feeds().size(), qsizetype(2));
+
+        client.setChannelRoot(QUrl::fromLocalFile(QDir(QStringLiteral(FIXTURES_DIR "/feeds")).absolutePath()));
+        QVERIFY(client.index().apps.isEmpty() && client.feeds().isEmpty());        // never one source's list under another's name
+    }
+
     void aMissingIndexFailsCleanly()
     {
         QNetworkAccessManager nam;

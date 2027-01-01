@@ -164,6 +164,9 @@ struct RecoveryNews {
     std::function<void(const Outcome &)> settled;
     std::function<void(const Unresolved &)> unresolved;
     std::function<void(const QString &app)> stillRunning;
+    // Once, when every app with a record was looked at. `skipped`: another install or removal held it, so nobody looked; only a
+    // later recover() does. `waitedFor`: its program may still run, and more is told about it later.
+    std::function<void(const QStringList &skipped, const QStringList &waitedFor)> looked;
 };
 // Ends only when every installer it waits for has ended, which may be never: on a worker thread. Finished ones come first; one
 // that hangs holds up no other.

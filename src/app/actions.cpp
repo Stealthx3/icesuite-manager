@@ -61,8 +61,8 @@ void Actions::say(const QString &app, const Message &message, bool fromRecovery)
     a.message = message;
     a.number = ++m_number;
     a.fromRecovery = fromRecovery;
-    m_order.removeOne(app);
-    if (!message.isEmpty()) m_order.prepend(app);
+    if (message.isEmpty()) m_messages.take(app);
+    else m_messages.put(app, a.number, m_offers.name(app), message);
     emit messagesChanged();
 }
 
@@ -72,17 +72,47 @@ Situation Actions::situation(const QString &app) const
     return {m_offers.name(app), a.removing, m_offers.request(app, a.version).has_value(), a.failedRemovals, a.repairToRemove, a.install.release.version};
 }
 
-QVariantList Actions::messages() const
+QVariant MessageList::data(const QModelIndex &index, int role) const
 {
-    QVariantList all;
-    for (const QString &app : m_order) {
-        const Message m = m_apps.value(app).message;
+    if (!index.isValid() || index.row() >= m_rows.size()) return {};
+    const Row &r = m_rows[index.row()];
+    switch (role) {
+    case AppRole: return r.app;
+    case NumberRole: return r.number;
+    case NameRole: return r.name;
+    case TextRole: return r.message.text;
+    case FolderRole: return r.message.folder;
+    case ErrorRole: return r.message.isError;
+    case CarefulRole: return r.message.isCareful;
+    case OffersRole: {
         QVariantList offers;
-        for (const Offer &o : m.offers) offers << QVariantMap{{QStringLiteral("choice"), int(o.choice)}, {QStringLiteral("label"), o.label}};
-        all << QVariantMap{{QStringLiteral("app"), app}, {QStringLiteral("number"), m_apps.value(app).number}, {QStringLiteral("name"), m_offers.name(app)}, {QStringLiteral("text"), m.text},
-                           {QStringLiteral("folder"), m.folder}, {QStringLiteral("offers"), offers}};
+        for (const Offer &o : r.message.offers) offers << QVariantMap{{QStringLiteral("choice"), int(o.choice)}, {QStringLiteral("label"), o.label}, {QStringLiteral("isNo"), o.choice == Choice::Dismiss}};
+        return offers;
     }
-    return all;
+    }
+    return {};
+}
+QHash<int, QByteArray> MessageList::roleNames() const
+{
+    return {{AppRole, "app"}, {NumberRole, "number"}, {NameRole, "name"}, {TextRole, "text"}, {FolderRole, "folder"}, {OffersRole, "offers"},
+            {ErrorRole, "isError"}, {CarefulRole, "isCareful"}};
+}
+void MessageList::put(const QString &app, int number, const QString &name, const Message &message)
+{
+    take(app);
+    beginInsertRows({}, 0, 0);
+    m_rows.prepend({app, number, name, message});
+    endInsertRows();
+}
+void MessageList::take(const QString &app)
+{
+    for (int i = 0; i < m_rows.size(); ++i) {
+        if (m_rows[i].app != app) continue;
+        beginRemoveRows({}, i, i);
+        m_rows.removeAt(i);
+        endRemoveRows();
+        return;
+    }
 }
 
 QString Actions::busyText(const QString &app) const
@@ -126,10 +156,11 @@ void Actions::ask(const QString &app, Install what)
     const auto request = m_offers.request(app, repair ? installed : QString());
     a.removing = false;
     a.repairToRemove = what == Install::RepairToRemove;
+    if (const auto no = m_work.refusedAtOnce()) { say(app, about(*no, situation(app))); return; }
     if (!request) { say(app, nothingOffered(m_offers.name(app), m_offers.listing(app))); return; }
     a.install = *request;
     a.install.personWantsRepair = repair;
-    say(app, askToInstall(what, m_offers.name(app), request->release.version, installed));
+    say(app, askToInstall(what, m_offers.name(app), request->release.version, installed, request->release.isSigned));
 }
 
 void Actions::askRemove(const QString &app)
@@ -138,6 +169,7 @@ void Actions::askRemove(const QString &app)
     if (a.doing != Doing::Nothing || m_closing) return;
     a.removing = true;
     a.saysClosed = false;
+    if (const auto no = m_work.refusedAtOnce()) { say(app, about(*no, situation(app))); return; }
     say(app, askToRemove(m_offers.name(app), installedVersion(app)));
 }
 
@@ -167,7 +199,19 @@ void Actions::choose(const QString &app, int number, int choice)
         a.saysClosed = false;
         break;
     case Choice::TryAgain:
-        if (!a.removing && a.install.app.isEmpty()) { askInstall(app); return; }      // an earlier run's install: ask anew
+        if (!a.removing) {
+            // What the channel lists now, which may have been put right since. The yes was for that version only; and what an
+            // earlier run began had none here.
+            const bool repair = a.install.personWantsRepair;
+            const auto now = m_offers.request(app, repair ? a.install.release.version : QString());
+            if (a.install.app.isEmpty() || !now || now->release.version != a.install.release.version) {
+                if (repair) ask(app, a.repairToRemove ? Install::RepairToRemove : Install::Repair);
+                else askInstall(app);
+                return;
+            }
+            a.install = *now;
+            a.install.personWantsRepair = repair;
+        }
         // a new try: whatever the person agreed to was for the last one
         a.saysClosed = a.install.personSaysClosed = a.install.personGoesOn = a.install.personAskedForOlder = false;
         break;
@@ -246,14 +290,15 @@ void Actions::ended(const QString &app, const Work::Done &done)
 {
     set(app, Doing::Nothing);
     App &a = m_apps[app];
-    a.later = {};                                                        // older than this
     emit installedChanged(app);                                          // first: what is said depends on it
     if (const auto *no = std::get_if<Refused>(&done)) {
         a.removalWaits = no->removalWaits;
         // a file that isn't right is fetched anew the next time
         if (no->why == Refusal::CheckFailed || no->why == Refusal::WrongApp || no->why == Refusal::WrongVersion) m_work.discard(a.install.downloadedFile);
-        if (no->why == Refusal::Unfinished && !m_recovered) {            // only recovery can say what became of it
-            say(app, notCheckedYet(m_offers.name(app)), true);
+        if (no->why == Refusal::Unfinished && m_looked && m_skipped.contains(app)) { say(app, notLookedAt(m_offers.name(app))); return; }
+        if (no->why == Refusal::Unfinished && (!m_looked || m_waitedFor.contains(app))) {       // only recovery can say what became of it
+            a.later = {};                                                // at most that it still runs, which is said here
+            say(app, m_stillRunning.contains(app) ? stillThere(m_offers.name(app)) : notCheckedYet(m_offers.name(app)), true);
             recover();
             return;
         }
@@ -261,6 +306,7 @@ void Actions::ended(const QString &app, const Work::Done &done)
         return;
     }
     const Outcome &o = std::get<Outcome>(done);
+    a.later = {};                                                        // older than this. A refusal changed nothing
     if (o.kind == Record::Kind::Install) m_work.discard(a.install.downloadedFile);
     else if (o.result == Result::NotRemoved || o.result == Result::RemovalUnfinished || o.result == Result::EntryLeft) ++a.failedRemovals;
     came(app, o);
@@ -291,13 +337,16 @@ void Actions::recover()
 {
     if (std::exchange(m_recovering, true)) return;
     onWorker([this] {
-        const auto tell = [this](const QString &app, std::function<void()> f) { post([this, app, f] { recovered(app, f); }); };
+        const auto tell = [this](const QString &app, std::function<void()> f) { post([this, app, f] { m_waitedFor.remove(app); recovered(app, f); }); };
         RecoveryNews news;
         news.settled = [this, tell](const Outcome &o) { tell(o.app, [this, o] { m_apps[o.app].install = {}; emit installedChanged(o.app); came(o.app, o, true); }); };
         news.unresolved = [this, tell](const Unresolved &u) { tell(u.app, [this, u] { say(u.app, about(u, m_offers.name(u.app)), true); }); };
-        news.stillRunning = [this, tell](const QString &app) { tell(app, [this, app] { say(app, stillThere(m_offers.name(app)), true); }); };
+        news.stillRunning = [this](const QString &app) { post([this, app] { m_stillRunning.insert(app); recovered(app, [this, app] { say(app, stillThere(m_offers.name(app)), true); }); }); };
+        news.looked = [this](const QStringList &skipped, const QStringList &waitedFor) {
+            post([this, skipped, waitedFor] { m_looked = true; m_skipped = {skipped.begin(), skipped.end()}; m_waitedFor = {waitedFor.begin(), waitedFor.end()}; });
+        };
         m_work.recover(news);
-        post([this] { m_recovered = true; });
+        post([this] { m_looked = true; m_waitedFor.clear(); });
     });
 }
 

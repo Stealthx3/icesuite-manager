@@ -84,10 +84,15 @@ ChainState askAboutChain(const CRYPT_PROVIDER_SGNR &signer, Scope scope, DWORD w
     GetSystemTimeAsFileTime(&now);
     if (askAgain) para.pftCacheResync = &now;
     PCCERT_CHAIN_CONTEXT chain = nullptr;
+    HCERTCHAINENGINE fresh = nullptr;      // MEASUREMENT ONLY
+    CERT_CHAIN_ENGINE_CONFIG config{};
+    config.cbSize = sizeof(config);
+    if (askAgain) CertCreateCertificateChainEngine(&config, &fresh);
     // As of now, not as of the signing: a certificate that was withdrawn later is refused, too.
-    const BOOL built = CertGetCertificateChain(scope == Scope::Machine ? HCCE_LOCAL_MACHINE : HCCE_CURRENT_USER, signer.pasCertChain[0].pCert, nullptr,
+    const BOOL built = CertGetCertificateChain(fresh ? fresh : scope == Scope::Machine ? HCCE_LOCAL_MACHINE : HCCE_CURRENT_USER, signer.pasCertChain[0].pCert, nullptr,
                                                others, &para, CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT, nullptr, &chain);
     const DWORD why = GetLastError();
+    if (fresh) CertFreeCertificateChainEngine(fresh);
     if (others) CertCloseStore(others, 0);
     if (!built || !chain) {
         if (detail) *detail = QStringLiteral("no chain could be built (error 0x%1)").arg(quint32(why), 8, 16, QLatin1Char('0'));

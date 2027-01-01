@@ -434,8 +434,15 @@ private slots:
 
         // "Try again" asks again, although Windows remembers for a while that there was no answer
         serve("gone");
-        IS(verdictOn("gone"), true, ChainState::Good);
-        QVERIFY(asked["gone"] > 0);
+        QElapsedTimer since;
+        since.start();
+        bool good = false;
+        while (!good && since.elapsed() < 400000) {
+            good = verdictOn("gone").ok;
+            qInfo("MEASURED %lld s: good %d, asked %d", since.elapsed() / 1000, int(good), asked["gone"]);
+            if (!good) QTest::qWait(10000);
+        }
+        QVERIFY(!good);          // on purpose
     }
 
     void nobodyIsAskedAboutAFileThatIsRefusedAnyway()

@@ -818,7 +818,7 @@ private slots:
         const Message gone = about(no(Refusal::SignatureWithdrawn), at), unsure = about(no(Refusal::CheckNotCompleted), at);
         QVERIFY2(gone.text.contains(QStringLiteral("was withdrawn")) && gone.text.contains(QStringLiteral("wasn't started")), qPrintable(gone.text));
         QVERIFY(gone.isError && !offers(gone, Choice::TryAgain) && !offers(gone, Choice::InstallAnyway) && !offers(gone, Choice::GoOn));      // no way round it
-        QVERIFY2(unsure.text.contains(QStringLiteral("couldn't be completed")) && unsure.text.contains(QStringLiteral("another network")), qPrintable(unsure.text));
+        QVERIFY2(unsure.text.contains(QStringLiteral("couldn't be completed")) && unsure.text.contains(QStringLiteral("another network")) && unsure.text.contains(QStringLiteral("your PC's date")), qPrintable(unsure.text));
         QVERIFY(offers(unsure, Choice::TryAgain) && !offers(unsure, Choice::InstallAnyway) && !offers(unsure, Choice::GoOn));       // not before feeds are signed
     }
 

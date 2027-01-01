@@ -830,6 +830,66 @@ private slots:
         QCOMPARE(int(outcomes[0].result), int(Result::Installed));
     }
 
+    // Windows signs the person out and ends the installer a moment before us. It must not look like one that is done: its record
+    // is all that the next start has.
+    void aSignOutKeepsTheRecord_data()
+    {
+        QTest::addColumn<QString>("what");
+        QTest::addColumn<int>("found");
+        QTest::newRow("installing") << QStringLiteral("install") << int(Result::Interrupted);
+        QTest::newRow("removing") << QStringLiteral("remove") << int(Result::RemovalUnfinished);
+        QTest::newRow("recovering") << QStringLiteral("recover") << int(Result::Interrupted);
+    }
+    void aSignOutKeepsTheRecord()
+    {
+        QFETCH(QString, what); QFETCH(int, found);
+        World w;
+        w.exitCode = 1;
+        if (what == u"recover") crashDuringInstall(w);
+        w.installs = {};
+        if (what == u"remove") {
+            w.entries.entries = {appIn(data() + QStringLiteral("-app"))};
+            w.installs = [](World &x) { entryGoes(x); };
+        }
+        {
+            TestSystem s(data(), w);
+            int pauses = 0;
+            s.whenPaused = [&] { if (++pauses == 3) s.stopWaiting(); };   // the sign-out reaches us too
+            s.signOutAsked(true);
+            if (what == u"install") {
+                auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+                QVERIFY(!refusal(p));
+                QCOMPARE(int(std::get<Outcome>(run(s, std::move(std::get<PreparedInstall>(p)))).result), int(Result::CantCheck));
+            } else if (what == u"remove") {
+                QCOMPARE(removed(s), ::result(Result::CantCheck));
+            } else {
+                QVERIFY(recover(s).outcomes.empty());
+            }
+            QCOMPARE(pauses, 3);
+            QCOMPARE(s.recordedApps(), QStringList{kApp});
+        }
+        TestSystem next(data(), w);
+        const auto outcomes = recover(next).outcomes;
+        QCOMPARE(outcomes.size(), size_t(1));
+        QCOMPARE(int(outcomes[0].result), found);
+    }
+
+    // The person stays after all: the result is told, only a little later.
+    void aSignOutThatDoesntComeCostsAMoment()
+    {
+        World w;
+        w.installs = [](World &x) { installsFor(x, Scope::User, QStringLiteral("1.0.0")); };
+        TestSystem s(data(), w);
+        int pauses = 0;
+        s.whenPaused = [&] { ++pauses; };
+        s.signOutAsked(true);
+        auto p = prepare(s, requestFor(m_download, QStringLiteral("1.0.0")));
+        QVERIFY(!refusal(p));
+        QCOMPARE(int(std::get<Outcome>(run(s, std::move(std::get<PreparedInstall>(p)))).result), int(Result::Installed));
+        QVERIFY(pauses > 0 && pauses <= 20);
+        QVERIFY(s.recordedApps().isEmpty());
+    }
+
     void aKilledFirstProgramsCodeIsNeverUsed()
     {
         World w;                                                          // the second ends soon after

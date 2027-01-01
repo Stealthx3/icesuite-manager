@@ -259,3 +259,11 @@ QString whyTheWindowStays(const QString &name, bool cantTell, bool removing)
             + u' ' + tr("Closing it now could stop that halfway. If nothing has happened for a while, restart your PC.");
     return (removing ? tr("%1 is being removed.") : tr("%1 is being installed.")).arg(name) + u' ' + tr("Closing IceSuite Manager now would stop that halfway. Wait until it's done.");
 }
+QString whyToStaySignedIn(const QStringList &installing, const QStringList &removing)
+{
+    const qsizetype all = installing.size() + removing.size();
+    if (all == 0) return {};
+    const QString what = all > 1 ? tr("Installing or removing %1 apps.").arg(all)
+        : installing.isEmpty() ? tr("Removing %1.").arg(removing.first().left(60)) : tr("Installing %1.").arg(installing.first().left(60));
+    return what + u' ' + tr("If you go on, this can stop halfway. Open IceSuite Manager afterwards: it then says what to do.");
+}

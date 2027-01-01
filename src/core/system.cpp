@@ -675,6 +675,8 @@ std::unique_ptr<InstallerProcess> System::findProcess(quint32 id, quint64 startT
     return p;
 }
 
+bool System::sessionMayEnd() const { return m_signOutAsked || GetSystemMetrics(SM_SHUTTINGDOWN) != 0; }
+
 bool System::saveRecord(const QString &app, const QByteArray &json)
 {
     if (uninstallKeyFor(app).isEmpty() || !QDir().mkpath(m_data + QStringLiteral("/records"))) return false;

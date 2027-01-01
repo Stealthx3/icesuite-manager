@@ -3,6 +3,7 @@ qt_add_library(icesuite_window STATIC
     actions.h actions.cpp
     catalogmodel.h catalogmodel.cpp
     messages.h messages.cpp
+    signout.h signout.cpp
     work.h realwork.cpp
 )
 qt_add_qml_module(icesuite_window

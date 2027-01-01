@@ -27,6 +27,7 @@ public:
     // From any thread.
     virtual bool mayClose() const = 0;
     virtual void stopWaiting() = 0;
+    virtual void signOutAsked(bool asked) = 0;
 
     // On the window's thread. `done` gets the file, or an empty path and why; never called from inside fetch().
     virtual void fetch(const icesuite::InstallRequest &request, std::function<void(qint64)> progress, std::function<void(const QString &path, const QString &error)> done) = 0;
@@ -48,6 +49,7 @@ public:
     void recover(const icesuite::RecoveryNews &news) override;
     bool mayClose() const override { return m_system.mayClose(); }
     void stopWaiting() override { m_system.stopWaiting(); }
+    void signOutAsked(bool asked) override { m_system.signOutAsked(asked); }
     void fetch(const icesuite::InstallRequest &request, std::function<void(qint64)> progress, std::function<void(const QString &, const QString &)> done) override;
     void stopFetching(const QString &app) override;
     void discard(const QString &path) override;

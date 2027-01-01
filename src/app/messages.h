@@ -6,6 +6,7 @@
 
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 enum class Choice {
     Start,            // the question's yes
@@ -58,4 +59,6 @@ Message cantForget(const QString &name, const icesuite::Refused &no);
 Message cantDownload(const QString &name, const QString &reason);
 enum class Listing { Known, Loading, Unreachable };      // what is known of the channel's list, or of this app's part of it
 Message nothingOffered(const QString &name, Listing listing);
+// Windows shows it beside its own "sign out anyway". Short, because people are in a hurry then.
+QString whyToStaySignedIn(const QStringList &installing, const QStringList &removing);
 QString whyTheWindowStays(const QString &name, bool cantTell, bool removing);

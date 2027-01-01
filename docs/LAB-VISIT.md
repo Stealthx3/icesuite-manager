@@ -14,10 +14,12 @@ holds `lab-probe` (the core with nothing replaced, `tests/lab_probe.cpp`; never 
 several times. Single parts: name them at the end.
 
 ## How it runs
-1. **First visit** (`win visit --keep`): unpacks the kit to `C:\icesuite-manager-lab` and makes two accounts there.
+1. **First visit** (`win visit --keep`): before it changes anything, writes down the guest's state: IceSuite's uninstall entries,
+   the app folders, the planned deletions, the Run and RunOnce keys, our accounts, the profiles, our tasks. Then unpacks the kit to `C:\icesuite-manager-lab` and makes two accounts there.
 2. **The parts**, by `win desktop` (the signed-in account, ordinary rights) and `win ssh` (administrator rights).
-3. **Last visit:** brings the results home, removes the apps, both accounts with their profiles, and the folder, and shuts the
-   guest down. It comes after a failure or Ctrl+C too.
+3. **Last visit:** brings the results home, removes the apps, both accounts with their profiles, and the folder, **compares the
+   guest with the state from before**, and shuts it down. It comes after a failure or Ctrl+C too. Without that first state it
+   removes nothing and says so.
 
 | Part | What it shows | Review's point |
 | --- | --- | --- |
@@ -38,10 +40,20 @@ several times. Single parts: name them at the end.
 - **No setting of Windows' security is changed.**
 - **The passwords** of the two accounts are random, made in the guest, kept only there and never printed.
 - **The guest has no snapshot** (icesuite-lab's LAB.md: reverting means rebuilding). So the visit removes what it made, and
-  says what it couldn't remove.
+  says what it couldn't remove. Whether the guest is as before is told by the comparison, not by that list.
 - **Not P1's gate:** the sample apps have to be on the test channel first.
 
+## Before a power cut
+Everything the test isn't about is done first and flushed to the disk (the registry, then the whole drive); if that fails, the
+power isn't cut. Nothing is flushed after the run has started, because that would save the very changes whose loss is being
+tested. So a cut can still cost the last lines of the guest's own results; `lab-visit.log` on the host has the steps' messages.
+
 ## Reading the results
+`out/end/results/comparison.txt`: each FAIL is a difference from before the visit, and fails the visit. Windows and its own apps
+can cause one too (a changed Run key, for example), so read them. A planned deletion or RunOnce entry that is gone is only a
+NOTE: a start of Windows carries those out. The states are `begin/results/state-before.txt` and `end/results/state-after.txt`.
+They hold account names and paths: nothing from them goes into the repository.
+
 `out/end/results/results.txt` has a PASS or FAIL for every check and a FINDING where the answer isn't known beforehand.
 `MISSED` means that an install or removal was over before the cut came: run that part again. CI runs `normal` for a standard
 account on GitHub's runner, and the host script against a made-up lab (`tests/lab-visit/`).

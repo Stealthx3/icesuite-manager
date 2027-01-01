@@ -62,6 +62,8 @@ the lock on this app. It can't be copied, and only `prepare()` can make one, aft
    looks when it is open in another account. `unins<digits>.exe` is left out, because nearly every app has one. **Another
    person's own copy of the app on the same PC causes the question too:** it has the same program names, and Windows gives a
    normal program no way to tell the two apart.
+   **More than 20,000 files in the app's folder:** its program names aren't collected, so that the check stays short. If a
+   running program then can't be looked at, which a standard account always has, the answer is "can't say", and the person is asked.
    - **The rule for that confirmation (`personSaysClosed`):** only the answer to that one question sets it, for that one
      install. It is never stored, never taken from the command line, and never used for "update all". It doesn't help
      against an app that is seen open.

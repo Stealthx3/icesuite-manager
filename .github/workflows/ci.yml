@@ -83,7 +83,23 @@ jobs:
           function Part { powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 @args; if ($LASTEXITCODE) { throw "$args failed" } }
           Part -Part setup -Kit (Resolve-Path lab-kit.zip).Path
           # a real standard account: the one place on this runner where the manager isn't an administrator
-          try { Part -Part normal -Who standard } finally { Part -Part cleanup }
+          try { Part -Part flush; Part -Part normal -Who standard } finally { Part -Part cleanup -Kit "$env:RUNNER_TEMP\compared" }
+          # the comparison at the end must see what it is there for: one thing of each kind is left behind on purpose
+          Part -Part setup -Kit (Resolve-Path lab-kit.zip).Path
+          $version = "HKCU:\Software\Microsoft\Windows\CurrentVersion"
+          New-Item -Force "$version\Uninstall\IceSuite.left-behind_is1" | Out-Null
+          if (-not (Test-Path "$version\Run")) { New-Item "$version\Run" | Out-Null }
+          Set-ItemProperty "$version\Run" left-behind x
+          $folder = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\left-behind"
+          [IO.File]::WriteAllText("$folder\a.txt", "x")
+          & "$kit\lab-probe.exe" mark "$folder\a.txt"
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 -Part cleanup -Kit "$env:RUNNER_TEMP\differs"
+          if ($LASTEXITCODE -ne 1) { throw "the comparison saw no difference" }
+          $seen = Get-Content "$env:RUNNER_TEMP\differs\comparison.txt"
+          foreach ($kind in "entry", "Run", "folder", "planned") {
+            if (-not ($seen -match "^FAIL new since before the visit: ${kind}: .*left-behind")) { throw "the comparison missed: $kind" }
+          }
+          $global:LASTEXITCODE = 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lab-kit

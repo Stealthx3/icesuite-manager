@@ -97,6 +97,38 @@ function Elevated([string]$as, [string]$file, [string[]]$arguments) {
   } finally { Unregister-ScheduledTask -TaskName 'icesuite-manager-lab' -Confirm:$false }
 }
 
+# What the visit could change, one line each: written down before its first change and compared at its end.
+function MachineState {
+  $lines = @()
+  foreach ($hive in 'HKCU:', 'HKLM:') {
+    foreach ($soft in 'Software', 'Software\WOW6432Node') {
+      $base = "$hive\$soft\Microsoft\Windows\CurrentVersion"
+      foreach ($k in @(Get-ChildItem "$base\Uninstall" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'IceSuite*' })) {
+        $lines += "entry: $base\Uninstall\$($k.PSChildName) $($k.GetValue('DisplayVersion'))"
+      }
+      foreach ($run in 'Run', 'RunOnce') {
+        $k = Get-Item "$base\$run" -ErrorAction SilentlyContinue
+        if ($k) { foreach ($v in $k.GetValueNames()) { $lines += "$($run): $base $v = $($k.GetValue($v))" } }
+      }
+    }
+  }
+  foreach ($parent in "$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x86)}) {
+    foreach ($d in @(Get-ChildItem $parent -Directory -Force -ErrorAction SilentlyContinue)) { $lines += "folder: $($d.FullName)" }
+  }
+  foreach ($d in $root, "$env:LOCALAPPDATA\IceSuite Manager Lab", 'R:\') { if (Test-Path $d) { $lines += "folder: $d" } }
+  $manager = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'      # must be readable: no try here
+  foreach ($name in 'PendingFileRenameOperations', 'PendingFileRenameOperations2') {
+    if ($manager.PSObject.Properties[$name]) {
+      $pairs = @($manager.$name)
+      for ($i = 0; $i -lt $pairs.Count; $i += 2) { $lines += "planned: $($pairs[$i]) -> $($pairs[$i + 1])" }
+    }
+  }
+  foreach ($a in $accounts) { if (Get-LocalUser $a -ErrorAction SilentlyContinue) { $lines += "account: $a" } }
+  foreach ($p in @(Get-CimInstance Win32_UserProfile)) { $lines += "profile: $($p.LocalPath)" }
+  foreach ($t in @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'icesuite-*' })) { $lines += "task: $($t.TaskName)" }
+  @($lines | ForEach-Object { $_ -replace '[\r\n]+', ' ' } | Sort-Object -Unique)
+}
+
 # Removes one made-up app, however it was installed. Says what its own uninstaller left.
 function Uninstall([string]$app) {
   foreach ($key in "HKCU:\$uninstall\IceSuite.${app}_is1", "HKLM:\$uninstall\IceSuite.${app}_is1", "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\IceSuite.${app}_is1") {
@@ -115,7 +147,15 @@ switch ($Part) {
   'setup' {
     if (Test-Path $root) { throw "$root is there already: an earlier visit wasn't cleaned up. Run the cleanup part first" }
     foreach ($a in $accounts) { if (Get-LocalUser $a -ErrorAction SilentlyContinue) { throw "the account $a is there already" } }
-    New-Item -ItemType Directory -Force $root, $out, $secret | Out-Null
+    $before = @(MachineState)
+    if (@($before) -match 'icesuite-live-|IceSuite Manager Lab') { throw "something of an earlier visit is there: $(@($before) -match 'icesuite-live-|IceSuite Manager Lab')" }
+    # first beside the kit, from where it goes home, then where the cleanup finds it after any number of restarts
+    $home1 = Join-Path (Split-Path -Parent $Kit) 'results'
+    New-Item -ItemType Directory -Force $home1 | Out-Null
+    [IO.File]::WriteAllLines("$home1\state-before.txt", [string[]]$before)
+    New-Item -ItemType Directory -Force $root | Out-Null
+    [IO.File]::WriteAllLines("$root\state-before.txt", [string[]]$before)
+    New-Item -ItemType Directory -Force $out, $secret | Out-Null
     icacls $secret /inheritance:r /grant "$env:USERNAME`:(OI)(CI)F" /grant '*S-1-5-32-544:(OI)(CI)F' | Out-Null
     icacls $out /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
     Expand-Archive $Kit "$root\kit"
@@ -137,6 +177,18 @@ switch ($Part) {
     Elevated 'me' "$installers\good-1.0.0.exe" @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
     if (-not (Listed $good)) { throw 'the app was not installed for this user' }
     Say 'ready'
+  }
+  'flush' {
+    # Before a power cut: everything so far is on the disk, so that the cut hits only what the test does after this.
+    # Nothing is flushed later: that would save the very changes whose loss is being tested.
+    [Microsoft.Win32.Registry]::CurrentUser.Flush()
+    foreach ($hive in 'SOFTWARE', 'SYSTEM', 'SAM') {
+      $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($hive)
+      if (-not $k) { throw "can't open $hive" }
+      $k.Flush(); $k.Close()
+    }
+    Say 'flushing the disk'
+    Write-VolumeCache -DriveLetter $env:SystemDrive[0]
   }
   'remove-admin-app' { Uninstall $good; Uninstall $admin }
   'remove-drive-app' { Remove-Item "R:\$many" -Recurse -Force -ErrorAction SilentlyContinue; Say 'the files on the second drive are removed' }
@@ -200,6 +252,8 @@ switch ($Part) {
     if (Test-Path $out) { Copy-Item "$out\*.txt" $Kit }
   }
   'cleanup' {
+    if (-not (Test-Path "$root\state-before.txt")) { Write-Output 'FAIL no state from before the visit: nothing was removed, nothing can be compared'; exit 1 }
+    $before = @([IO.File]::ReadAllLines("$root\state-before.txt"))
     $left = @()
     if (Test-Path "$root\drive.vhd") {
       [IO.File]::WriteAllLines("$root\diskpart.txt", [string[]]("select vdisk file=`"$root\drive.vhd`"", 'detach vdisk'))
@@ -210,7 +264,7 @@ switch ($Part) {
     Remove-Item "$env:LOCALAPPDATA\IceSuite Manager Lab" -Recurse -Force -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName 'icesuite-manager-lab' -Confirm:$false -ErrorAction SilentlyContinue
     # what 'win desktop' couldn't tidy up when the session or the power went
-    foreach ($t in @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'icesuite-desktop-*' -and "$($_.State)" -eq 'Ready' })) {
+    foreach ($t in @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'icesuite-desktop-*' -and "$($_.State)" -eq 'Ready' -and $before -notcontains "task: $($_.TaskName)" })) {
       Unregister-ScheduledTask -TaskName $t.TaskName -Confirm:$false
       Remove-Item (Join-Path ([IO.Path]::GetTempPath()) $t.TaskName) -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -225,9 +279,23 @@ switch ($Part) {
     }
     Remove-Item $secret -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path $root) { Write-Output "$root could not be removed"; exit 1 }
-    if ($left) { Write-Output "could not be removed: $($left -join ', ')"; exit 1 }
-    Write-Output 'cleaned up'
+    # The end is the comparison with the state from before, not the list of what was removed.
+    $after = @(MachineState)
+    $report = @($left | ForEach-Object { "FAIL could not be removed: $_" })
+    $report += @($after | Where-Object { $before -notcontains $_ } | ForEach-Object { "FAIL new since before the visit: $_" })
+    foreach ($line in @($before | Where-Object { $after -notcontains $_ })) {
+      # Windows itself carries these out at a start
+      $report += if ($line -match '^(planned|RunOnce): ') { "NOTE done by a start of Windows: $line" } else { "FAIL gone since before the visit: $line" }
+    }
+    $bad = @($report -match '^FAIL').Count
+    $report += "compared: $($before.Count) lines before, $($after.Count) after, $bad differences that count"
+    $report | Write-Output
+    if ($Kit) {
+      New-Item -ItemType Directory -Force $Kit | Out-Null
+      [IO.File]::WriteAllLines("$Kit\state-after.txt", [string[]]$after)
+      [IO.File]::WriteAllLines("$Kit\comparison.txt", [string[]]$report)
+    }
+    if ($bad) { exit 1 }
   }
 
   # --- desktop ---
@@ -310,11 +378,14 @@ switch ($Part) {
     if ($t -match 'result Removed ') { Check 'and it is true' $left '(?s)not listed.*folder=0' }
     if ($t -match 'result EntryLeft') { Check 'and that is true' $left '(?s)listed user.*exe=0 dat=0' }
   }
+  'prepare' {
+    # Everything that isn't what the interruption is to hit. A part of its own, so that it can be flushed first.
+    Remove-Item "$out\probe-run-me-$Case-*.txt" -ErrorAction SilentlyContinue      # the watcher must see only this run
+    if ($Case -like '*-remove-*') { Check 'the large app is there' (Install many $many 1.0.0) 'result Installed ' }
+  }
   'run' {
     # Started, then the sign-out, the restart or the power cut comes. Case: as for halfway
     if ($Case -like '*-remove-*') {
-      Check 'the large app is there' (Install many $many 1.0.0) 'result Installed '
-      Remove-Item "$out\probe-run-me-$Case-*.txt"                           # the watcher must see only the removal
       Remove $many | Out-Null
       if ($Case -like '*-done') { Start-Sleep 30 }
     } else { Install slow $slow 1.0.0 | Out-Null }

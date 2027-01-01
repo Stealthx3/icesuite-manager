@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The manager's visit to the Windows lab guest, from start to shutdown (docs/LAB-VISIT.md). Only when the coordinating
-# session has given this project the guest: it restarts the guest several times and cuts its power twice.
+# session has given this project the guest: it restarts the guest several times and cuts its power four times.
 # Usage: scripts/lab-visit.sh KIT.zip RESULTS_DIR [PART...]     KIT.zip: CI's artifact "lab-kit"
 #   PART: normal others elevate signout restart power drive (default: all, in this order); planned only when named
 # Exit code: 0 all passed, 1 something failed (RESULTS_DIR has it), 2 wrong use.
@@ -75,6 +75,8 @@ part_elevate() { # the prompts stay unanswered; "me" and "other": the accepted c
 }
 interrupted() { # interrupted signout|restart|power install|remove-MOMENT
   local case=$1-$2 old runner
+  must desktop_part prepare "$case" || return 1
+  if [[ $1 == power ]]; then must ssh_part flush || return 1; fi      # no cut without it
   old=$(boot_time); [[ -n $old ]] || { say "no boot time"; failed=1; return 1; }
   desktop_part run "$case" & runner=$!                  # ends with the session, so its exit code says nothing
   if must ssh_part halfway "$case"; then
@@ -104,6 +106,11 @@ finish() { # whatever happened: results home, everything removed, guest off
     say "$passes passed, $fails failed$(grep -q MISSED "$f" && echo ", with a MISSED moment")"
     grep -E '\] FAIL |MISSED|FINDING' "$f"
   else say "no results came home"; failed=1; fi
+  f="$results/end/results/comparison.txt"
+  if [[ -f $f ]]; then
+    say "the guest, compared with before the visit:"; tee -a "$results/lab-visit.log" < "$f"
+    if grep -q '^FAIL' "$f" || ! grep -q '^compared: ' "$f"; then failed=1; fi
+  elif [[ -n $kept ]]; then say "FAILED: no comparison with the state from before the visit"; failed=1; fi
   exit "$failed"
 }
 trap finish EXIT

@@ -20,6 +20,7 @@ if (verb === 'visit' && line.includes('end.ps1')) {
   const out = rest[rest.indexOf('--results') + 1] + '/results'
   fs.mkdirSync(out, { recursive: true })
   fs.writeFileSync(out + '/results.txt', '10:00:00 [x] PASS a\n')
+  if (process.env.COMPARISON !== 'none') fs.writeFileSync(out + '/comparison.txt', (process.env.COMPARISON ?? '') + 'compared: 1 lines\n')
 }
 J
 cat > "$t/bin/virsh" <<'V'
@@ -41,11 +42,18 @@ check "all parts pass" '[[ $code == 0 ]]'
 check "first visit keeps the guest" '[[ $(head -1 <<< "$calls") == "visit --as IceSuiteManager --keep IceSuiteManager"* ]]'
 check "the last visit ends it" '[[ $(tail -2 <<< "$calls" | head -1) == "visit "*end.ps1 ]]'
 check "power is cut four times, only on the lab guest" '[[ $(grep -c "^virsh -q -c qemu:///system reset lab-icesuite-lab-win11dev$" <<< "$calls") == 4 && $(grep -c ^virsh <<< "$calls") == 4 ]]'
+check "before each cut: prepared, then flushed once" '[[ $(grep -oE "^virsh|Part flush|Part prepare -Case power" <<< "$calls" | tr "\\n" ,) == "$(printf "Part prepare -Case power,Part flush,virsh,%.0s" 1 2 3 4)" ]]'
 check "three restarts" '[[ $(grep -c "shutdown /r" <<< "$calls") == 3 ]]'
 check "every prompt case runs" '[[ $(grep -c "Part elevate" <<< "$calls") == 6 && $(grep -c "Part accept" <<< "$calls") == 6 ]]'
 FAIL="Part normal" go failing normal
 check "a failed part fails the visit" '[[ $code == 1 ]]'
 check "and the last visit still comes" 'grep -q "^visit .*end.ps1" <<< "$calls"'
+FAIL="Part flush" go noflush power
+check "no cut without the flush" '[[ $code == 1 ]] && ! grep -q "^virsh" <<< "$calls"'
+COMPARISON=$'FAIL new since before the visit: folder: x\n' go differs normal
+check "a difference from before fails the visit" '[[ $code == 1 ]]'
+COMPARISON=none go uncompared normal
+check "so does a missing comparison" '[[ $code == 1 ]]'
 FAIL=begin.ps1 go nostart
 check "without a first visit nothing else runs" '[[ $code == 1 ]] && ! grep -qE "^(desktop|virsh)|end.ps1" <<< "$calls"'
 go wrong nonsense

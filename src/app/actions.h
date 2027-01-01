@@ -18,12 +18,13 @@ struct Offers {
     std::function<std::optional<icesuite::InstallRequest>(const QString &app, const QString &version)> request;
     std::function<QString(const QString &app)> name;              // its name; the id when nothing is known about it
     std::function<icesuite::Inventory(const QString &app)> installed;
+    std::function<Listing(const QString &app)> listing;           // why there may be nothing to request
 };
 
 class Actions : public QObject
 {
     Q_OBJECT
-    // One entry for each app that has something to say: app, name, text, folder, offers (choice, label).
+    // One entry for each app that has something to say: app, number, name, text, folder, offers (choice, label).
     Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
     Q_PROPERTY(int revision READ revision NOTIFY progressChanged)        // goes up whenever busyText() may have changed
     Q_PROPERTY(QString closeNotice READ closeNotice NOTIFY closeNoticeChanged)
@@ -34,11 +35,12 @@ public:
     Q_INVOKABLE void askInstall(const QString &app);                     // install or update
     Q_INVOKABLE void askRepair(const QString &app);
     Q_INVOKABLE void askRemove(const QString &app);
-    Q_INVOKABLE void choose(const QString &app, int choice);             // one of the message's offers, and nothing else
+    // One of the offers of the message with this number, and nothing else. An answer to an earlier message does nothing.
+    Q_INVOKABLE void choose(const QString &app, int number, int choice);
     Q_INVOKABLE void cancelDownload(const QString &app);
     Q_INVOKABLE bool mayClose();                                         // asked once by the closing window; true: it is closing now
 
-    void recover();                                                      // at the start, once the catalog's names are known
+    void recover();                                                      // at the start, once the catalog's names are known; only once
 
     QVariantList messages() const;
     int revision() const { return m_revision; }
@@ -46,6 +48,7 @@ public:
     Q_INVOKABLE bool isDownloading(const QString &app) const;
     QString closeNotice() const { return m_closeNotice; }
     Message message(const QString &app) const { return m_apps.value(app).message; }
+    int number(const QString &app) const { return m_apps.value(app).number; }
 
 signals:
     void messagesChanged();
@@ -60,6 +63,9 @@ private:
         bool stillRunning = false;
         int percent = 0;
         Message message;
+        int number = 0;                                                  // of the message: never the same twice
+        bool fromRecovery = false;                                       // the message: recovery may replace its own, no other
+        std::function<void()> later;                                     // what recovery has to tell once the message is gone
         // The try that the message is about, with the person's answers so far. They end with it.
         bool removing = false;
         icesuite::InstallRequest install;
@@ -75,8 +81,11 @@ private:
     void startRemoval(const QString &app);
     void forget(const QString &app);
     void ended(const QString &app, const Work::Done &done);
-    void came(const QString &app, const icesuite::Outcome &outcome);
-    void say(const QString &app, const Message &message);
+    void came(const QString &app, const icesuite::Outcome &outcome, bool fromRecovery = false);
+    void say(const QString &app, const Message &message, bool fromRecovery = false);
+    void dismiss(const QString &app);
+    void recovered(const QString &app, std::function<void()> tell);
+    QString installedVersion(const QString &app) const;
     void set(const QString &app, Doing doing);
     Situation situation(const QString &app) const;
     void onWorker(std::function<void()> job);
@@ -87,7 +96,7 @@ private:
     QHash<QString, App> m_apps;
     QList<QString> m_order;                                              // of the messages: the newest first
     QList<QThread *> m_threads;
-    QString m_closeNotice, m_cantTell;
-    bool m_cantTellRemoving = false, m_closing = false;
-    int m_revision = 0;
+    QString m_closeNotice, m_closeNoticeApp, m_cantTell;
+    bool m_cantTellRemoving = false, m_closing = false, m_recovering = false, m_recovered = false;
+    int m_revision = 0, m_number = 0;
 };

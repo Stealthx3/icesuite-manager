@@ -2,6 +2,8 @@
 
 #include <QSysInfo>
 
+#include <algorithm>
+
 using namespace icesuite;
 
 namespace {
@@ -82,6 +84,15 @@ std::optional<InstallRequest> CatalogModel::requestFor(const QString &app, const
         return r;
     }
     return std::nullopt;
+}
+
+Listing CatalogModel::listing(const QString &app) const
+{
+    if (m_client->feeds().contains(app)) return Listing::Known;
+    if (m_client->isBusy()) return Listing::Loading;
+    const auto &apps = m_client->index().apps;
+    const bool listed = std::any_of(apps.begin(), apps.end(), [&](const IndexEntry &e) { return e.app == app; });
+    return m_failed || listed ? Listing::Unreachable : Listing::Known;       // listed, but its own part couldn't be read
 }
 
 QString CatalogModel::actionFor(const QString &app) const

@@ -39,6 +39,7 @@ struct Situation {
     bool canRepair = false;            // the channel offers a version to put back
     int failedRemovals = 0;            // tries since it was last installed or removed
     bool repairedToRemove = false;     // the install was a repair, so that the app can be removed properly
+    QString offered;                   // the version that was to be installed
 };
 
 inline constexpr int kTriesToRemove = 2;      // then a repair is offered, not one more try
@@ -47,12 +48,14 @@ Message about(const icesuite::Refused &no, const Situation &at);
 Message about(const icesuite::Outcome &outcome, const Situation &at);
 Message about(const icesuite::Unresolved &unresolved, const QString &name);
 
-// Before anything starts. `gone`: the version that was there, when the channel no longer has it.
+// Before anything starts. `installed`: the version that is there, if that is known.
 enum class Install { New, Update, Repair, RepairToRemove };
-Message askToInstall(Install what, const QString &name, const QString &version, const QString &gone);
-Message askToRemove(const QString &name);
+Message askToInstall(Install what, const QString &name, const QString &version, const QString &installed);
+Message askToRemove(const QString &name, const QString &installed);
 Message stillThere(const QString &name);                 // an earlier installer or uninstaller that doesn't end
-Message cantForget(const QString &name);
+Message notCheckedYet(const QString &name);              // an old record, before recovery has looked at it
+Message cantForget(const QString &name, const icesuite::Refused &no);
 Message cantDownload(const QString &name, const QString &reason);
-Message nothingOffered(const QString &name);
+enum class Listing { Known, Loading, Unreachable };      // what is known of the channel's list, or of this app's part of it
+Message nothingOffered(const QString &name, Listing listing);
 QString whyTheWindowStays(const QString &name, bool cantTell, bool removing);

@@ -1492,7 +1492,7 @@ private slots:
         if (result >= 0) {
             QCOMPARE(int(refusal(prepareRemoval(next, {kApp})).value()), int(Refusal::Unfinished));
             QCOMPARE(int(refusal(prepare(next, requestFor(m_download, QStringLiteral("1.0.0")))).value()), int(Refusal::Unfinished));
-            QVERIFY(!forgetRemoval(next, kApp));
+            QVERIFY(forgetRemoval(next, kApp));
         }
         const auto outcomes = recover(next).outcomes;
         QCOMPARE(outcomes.size(), size_t(result >= 0 ? 1 : 0));
@@ -1600,8 +1600,8 @@ private slots:
         r.personWantsRepair = false;
         QCOMPARE(int(refusal(prepare(s, r)).value_or(Refusal::Busy)), int(Refusal::AppIsBack));
         const QByteArray record = s.readRecord(kApp).bytes;
-        QVERIFY(forgetRemoval(s, kApp));                                  // kept
-        QVERIFY(!forgetRemoval(s, kApp));
+        QVERIFY(!forgetRemoval(s, kApp));                                  // kept
+        QVERIFY(forgetRemoval(s, kApp));
         QVERIFY(!refusal(prepare(s, r)));
         QVERIFY(s.saveRecord(kApp, record));                              // or not answered: once more at the next start
         const auto outcomes = recover(s).outcomes;
@@ -1616,6 +1616,20 @@ private slots:
         const auto elsewhere = recover(s).outcomes;
         QCOMPARE(int(elsewhere.at(0).result), int(Result::KeepOrRemove));
         QVERIFY(elsewhere.at(0).oldFolder.endsWith(QFileInfo(folder).fileName()));
+    }
+
+    void whyItCantBeForgotten()
+    {
+        World w;
+        TestSystem s(data(), w);
+        QCOMPARE(int(forgetRemoval(s, kApp).value().why), int(Refusal::Unfinished));        // nothing that could be forgotten
+        {
+            TestSystem other(data(), w);
+            const auto lock = other.lockApp(kApp);
+            QCOMPARE(int(forgetRemoval(s, kApp).value().why), int(Refusal::Busy));
+        }
+        s.answer = Elevation::StartedElevated;
+        QCOMPARE(int(forgetRemoval(s, kApp).value().why), int(Refusal::StartedElevated));
     }
 
     void whatCantBeCheckedCanBeLookedAtAgain()
@@ -1640,7 +1654,7 @@ private slots:
         w.installs = [&](World &x) { x.entries.error = QStringLiteral("no"); };
         TestSystem s(data(), w);
         QCOMPARE(removed(s), ::result(Result::CantCheck));
-        QVERIFY(forgetRemoval(s, kApp));
+        QVERIFY(!forgetRemoval(s, kApp));
         QVERIFY(s.recordedApps().isEmpty());
     }
 
@@ -1987,7 +2001,7 @@ private slots:
         QCOMPARE(removed(s), ::result(Result::CantCheck));
         QCOMPARE(named(recover(s)), QStringList{QStringLiteral("%1 %2").arg(kApp).arg(int(Unresolved::MayStillRun))});
         QCOMPARE(s.runFolders().size(), qsizetype(1));
-        QVERIFY(!forgetRemoval(s, kApp));
+        QVERIFY(forgetRemoval(s, kApp));
     }
 
     void aRemovalIsOverWhenItsSecondProgramIs()

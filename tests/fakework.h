@@ -15,7 +15,8 @@ public:
     std::function<Done(const icesuite::InstallRequest &, const std::function<void()> &)> installs;
     std::function<Done(const icesuite::RemovalRequest &, const std::function<void()> &)> removes;
     std::function<void(const icesuite::RecoveryNews &)> recovers;
-    std::atomic<bool> forgets{true}, closable{true}, stopped{false};
+    std::optional<icesuite::Refused> wontForget;
+    std::atomic<bool> closable{true}, stopped{false};
     QString fetchError;
     bool neverArrives = false;
 
@@ -24,7 +25,7 @@ public:
 
     Done install(const icesuite::InstallRequest &r, const std::function<void()> &stillRunning) override { note(QStringLiteral("install ") + r.app + u' ' + r.release.version); return installs(r, stillRunning); }
     Done remove(const icesuite::RemovalRequest &r, const std::function<void()> &stillRunning) override { note(QStringLiteral("remove ") + r.app); return removes(r, stillRunning); }
-    bool forget(const QString &app) override { note(QStringLiteral("forget ") + app); return forgets; }
+    std::optional<icesuite::Refused> forget(const QString &app) override { note(QStringLiteral("forget ") + app); return wontForget; }
     void recover(const icesuite::RecoveryNews &news) override { if (recovers) recovers(news); }
     bool mayClose() const override { return closable; }
     void stopWaiting() override { stopped = true; }

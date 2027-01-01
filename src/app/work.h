@@ -21,7 +21,7 @@ public:
     using Done = std::variant<icesuite::Outcome, icesuite::Refused>;
     virtual Done install(const icesuite::InstallRequest &request, const std::function<void()> &stillRunning) = 0;
     virtual Done remove(const icesuite::RemovalRequest &request, const std::function<void()> &stillRunning) = 0;
-    virtual bool forget(const QString &app) = 0;
+    virtual std::optional<icesuite::Refused> forget(const QString &app) = 0;          // nothing: it is forgotten
     virtual void recover(const icesuite::RecoveryNews &news) = 0;
 
     // From any thread.
@@ -44,7 +44,7 @@ public:
 
     Done install(const icesuite::InstallRequest &request, const std::function<void()> &stillRunning) override;
     Done remove(const icesuite::RemovalRequest &request, const std::function<void()> &stillRunning) override;
-    bool forget(const QString &app) override;
+    std::optional<icesuite::Refused> forget(const QString &app) override;
     void recover(const icesuite::RecoveryNews &news) override;
     bool mayClose() const override { return m_system.mayClose(); }
     void stopWaiting() override { m_system.stopWaiting(); }

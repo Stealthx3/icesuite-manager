@@ -248,7 +248,7 @@ int main(int argc, char **argv)
         if (all.outcomes.empty() && all.unresolved.empty()) say(QStringLiteral("nothing to recover"));
         code = 0;
     } else if (command == u"forget" && words.size() == 2) {
-        say(forgetRemoval(s, app) ? QStringLiteral("forgotten") : QStringLiteral("not forgotten"));
+        say(!forgetRemoval(s, app) ? QStringLiteral("forgotten") : QStringLiteral("not forgotten"));
         code = 0;
     } else if (command == u"state" && words.size() >= 2) {
         code = state(s, app, words.value(2));

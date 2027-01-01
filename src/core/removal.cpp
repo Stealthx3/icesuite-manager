@@ -202,16 +202,17 @@ std::variant<Outcome, Refused> runRemoval(System &system, PreparedRemoval &&remo
     return settleRemoval(system, p.m_app, record, end.exitCode);
 }
 
-bool forgetRemoval(System &system, const QString &app)
+std::optional<Refused> forgetRemoval(System &system, const QString &app)
 {
-    if (system.elevation() != Elevation::Normal) return false;
+    if (refusedForElevation(system)) return Refused{Refusal::Unfinished, {}};
     const auto lock = system.lockApp(app);
-    const StoredRecord stored = lock ? system.readRecord(app) : StoredRecord{};
-    if (stored.state != StoredRecord::Read) return false;
+    if (!lock) return Refused{Refusal::Unfinished, {}};
+    const StoredRecord stored = system.readRecord(app);
+    if (stored.state != StoredRecord::Read) return Refused{Refusal::Unfinished, {}};
     const auto record = Record::fromBytes(stored.bytes);
-    if (!record || record->kind != Record::Kind::Removal || !record->folder.isEmpty()) return false;
+    if (!record || record->kind != Record::Kind::Removal || !record->folder.isEmpty()) return Refused{Refusal::Unfinished, {}};
     system.removeRecord(app);
-    return true;
+    return std::nullopt;
 }
 
 Watch watchRemoval(System &system, InstallerProcess *process, const QString &app, const Record &record)

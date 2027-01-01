@@ -61,10 +61,11 @@ struct Window {
                                return requestFor(app, versions.contains(version) ? version : versions.first());
                            },
                            [](const QString &app) { return app == kApp ? QStringLiteral("Live Test") : app; },
-                           [this](const QString &) { return now; }}};
+                           [this](const QString &) { return now; }, [this](const QString &) { return listing; }}};
+    Listing listing = Listing::Known;
 
     Message message() const { return actions.message(kApp); }
-    void choose(Choice c) { actions.choose(kApp, int(c)); }
+    void choose(Choice c) { actions.choose(kApp, actions.number(kApp), int(c)); }
     bool quiet() const { return actions.busyText(kApp).isEmpty(); }
     // the answer to each install, one after the other, and what each was asked with
     QList<Work::Done> answers;
@@ -148,7 +149,7 @@ private slots:
         QVERIFY(w.asked[3].personSaysClosed && w.asked[3].personGoesOn && w.asked[3].personAskedForOlder);
         w.choose(Choice::TryAgain);                      // it was open after all: asked anew
         QTRY_VERIFY(offers(w.message(), Choice::SaysClosed));
-        QVERIFY(!w.asked[4].personSaysClosed && !w.asked[4].personGoesOn);
+        QVERIFY(!w.asked[4].personSaysClosed && !w.asked[4].personGoesOn && !w.asked[4].personAskedForOlder);
         w.choose(Choice::SaysClosed);
         w.answers = {outcome(Result::Installed)};
         SETTLED(w);
@@ -193,7 +194,7 @@ private slots:
         QVERIFY(!offers(w.message(), Choice::FinishRemoval) && offers(w.message(), Choice::Repair) && offers(w.message(), Choice::Forget));
 
         w.choose(Choice::Repair);
-        QVERIFY(w.message().text.contains(QStringLiteral("put them back")));
+        QVERIFY(w.message().text.contains(QStringLiteral("can install version 1.0.0 again")));
         Outcome repaired = outcome(Result::Installed);
         repaired.removalWaits = true;
         repaired.oldFolder = kFolder;
@@ -253,7 +254,7 @@ private slots:
         QTRY_VERIFY(offers(w.message(), Choice::Forget));
         QVERIFY(!offers(w.message(), Choice::Repair) && !offers(w.message(), Choice::FinishRemoval));
         QCOMPARE(w.message().folder, kFolder);
-        w.work.forgets = false;
+        w.work.wontForget = Refused{Refusal::Unfinished, {}};
         w.choose(Choice::Forget);
         QTRY_VERIFY(w.message().text.contains(QStringLiteral("can't be forgotten now")));
 
@@ -330,10 +331,15 @@ private slots:
         w.actions.askInstall(kApp);
         w.choose(Choice::Start);
         QTRY_VERIFY(w.actions.busyText(kApp).contains(QStringLiteral("Still installing")));
+        QVERIFY(!w.actions.busyText(kApp).contains(QStringLiteral("close this window")));       // it would refuse
+        w.work.closable = true;
+        QVERIFY(w.actions.busyText(kApp).contains(QStringLiteral("close this window")));
+        w.work.closable = false;
         QVERIFY(!w.actions.mayClose() && !w.work.stopped);
         QVERIFY(w.actions.closeNotice().contains(QStringLiteral("Live Test is being installed")));
         go = true;
         QTRY_VERIFY(w.quiet());
+        QVERIFY(w.actions.closeNotice().isEmpty());      // what it waited for is over
         QVERIFY(!w.actions.mayClose());                  // it can't be told whether it still runs
         QVERIFY(w.actions.closeNotice().contains(QStringLiteral("can't tell whether Live Test")) && w.actions.closeNotice().contains(QStringLiteral("restart your PC")));
         w.work.closable = true;
@@ -443,6 +449,109 @@ private slots:
         QVERIFY(path.isEmpty());
     }
 
+    void anAnswerCountsForItsOwnMessageOnly()
+    {
+        Window w;
+        w.actions.askInstall(kApp);
+        const int first = w.actions.number(kApp);
+        w.actions.askRemove(kApp);                       // another question, which also has a "Start"
+        w.actions.choose(kApp, first, int(Choice::Start));
+        QVERIFY(w.quiet() && w.work.calls().isEmpty());
+        QVERIFY(w.message().text.contains(QStringLiteral("Remove Live Test")));
+    }
+
+    void questionsNameTheVersions()
+    {
+        Window w;
+        w.now.entries = {entry(QStringLiteral("2.0.0"))};
+        w.actions.askRemove(kApp);
+        QVERIFY2(w.message().text.contains(QStringLiteral("Remove Live Test 2.0.0?")), qPrintable(w.message().text));
+        w.answers = {Refused{Refusal::Older, QStringLiteral("2.0.0")}};
+        w.actions.askInstall(kApp);
+        QVERIFY(w.message().text.contains(QStringLiteral("from 2.0.0 to 1.0.0")));
+        QVERIFY(w.message().text.contains(QStringLiteral("isn't signed yet")));
+        w.choose(Choice::Start);
+        QTRY_VERIFY(offers(w.message(), Choice::InstallAnyway));
+        QVERIFY(w.message().text.contains(QStringLiteral("2.0.0")) && w.message().text.contains(QStringLiteral("offered here is 1.0.0")));
+        QCOMPARE(w.message().offers.first().label, QStringLiteral("Install 1.0.0"));
+        QVERIFY(askToInstall(Install::RepairToRemove, kApp, QStringLiteral("1.0.0"), QStringLiteral("1.0.0")).text.contains(QStringLiteral("1.0.0")));
+        QVERIFY(askToInstall(Install::Repair, kApp, QStringLiteral("1.0.0"), {}).text.contains(QStringLiteral("1.0.0")));
+        QVERIFY(askToRemove(kApp, {}).text.contains(QStringLiteral("version isn't known")));
+    }
+
+    void recoveryNeverReplacesAQuestion()
+    {
+        Window w;
+        w.work.recovers = [](const RecoveryNews &news) { news.settled(outcome(Result::RemovalUnfinished, Record::Kind::Removal)); news.unresolved({QStringLiteral("other"), Unresolved::MayStillRun}); };
+        w.actions.askInstall(kApp);
+        const QString question = w.message().text;
+        w.actions.recover();
+        QTRY_VERIFY(!w.actions.message(QStringLiteral("other")).isEmpty());        // told after the first one
+        QCOMPARE(w.message().text, question);
+        w.choose(Choice::Dismiss);                       // now it is told
+        QVERIFY(offers(w.message(), Choice::FinishRemoval));
+        w.choose(Choice::Dismiss);
+        QVERIFY(w.message().isEmpty());                  // once
+    }
+
+    // What the person did meanwhile is newer than what recovery found.
+    void oldNewsGoesWithANewResult()
+    {
+        Window w;
+        w.work.recovers = [](const RecoveryNews &news) { news.settled(outcome(Result::Interrupted)); news.unresolved({QStringLiteral("other"), Unresolved::MayStillRun}); };
+        w.actions.askInstall(kApp);
+        w.actions.recover();
+        QTRY_VERIFY(!w.actions.message(QStringLiteral("other")).isEmpty());
+        w.answers = {outcome(Result::Installed)};
+        w.choose(Choice::Start);
+        SETTLED(w);
+        QTRY_VERIFY(w.message().text.contains(QStringLiteral("is installed")));
+        QCOMPARE(w.asked.last().app, kApp);              // the question's own request
+        w.choose(Choice::Dismiss);
+        QVERIFY(w.message().isEmpty());
+    }
+
+    void anOldRecordBeforeRecoveryIsNoReasonToRestart()
+    {
+        Window w;
+        std::atomic<bool> go{false};
+        w.work.recovers = [&](const RecoveryNews &news) { while (!go) QThread::msleep(10); news.settled(outcome(Result::Interrupted)); };
+        w.answers = {no(Refusal::Unfinished)};
+        w.actions.askInstall(kApp);
+        w.choose(Choice::Start);
+        SETTLED(w);
+        QTRY_VERIFY(!w.message().isEmpty());
+        const QString text = w.message().text;
+        go = true;                                       // recovery was started by that, and its news takes the place
+        QVERIFY2(text.contains(QStringLiteral("still being checked")) && !text.contains(QStringLiteral("Restart")), qPrintable(text));
+        QTRY_VERIFY(w.message().text.contains(QStringLiteral("was interrupted")));
+        w.answers = {no(Refusal::Unfinished)};           // it has looked by now: a restart is the way
+        w.actions.askInstall(kApp);
+        w.choose(Choice::Start);
+        QTRY_VERIFY(w.message().text.contains(QStringLiteral("Restart your PC")));
+    }
+
+    void reasonsAreTheRightOnes()
+    {
+        Window w;
+        w.versions.clear();
+        w.listing = Listing::Loading;
+        w.actions.askInstall(kApp);
+        QVERIFY(w.message().text.contains(QStringLiteral("still loading")));
+        w.listing = Listing::Unreachable;
+        w.actions.askInstall(kApp);
+        QVERIFY(w.message().text.contains(QStringLiteral("couldn't be read")));
+        w.listing = Listing::Known;
+        w.actions.askInstall(kApp);
+        QVERIFY(w.message().text.contains(QStringLiteral("has no version")));
+
+        QVERIFY(cantForget(kApp, no(Refusal::StartedElevated)).text.contains(QStringLiteral("runs as administrator")));
+        const Message busy = cantForget(kApp, no(Refusal::Busy));
+        QVERIFY(busy.text.contains(QStringLiteral("is going on")) && !busy.text.contains(QStringLiteral("Restart")));
+        QVERIFY(offers(busy, Choice::Forget));
+        QVERIFY(cantForget(kApp, no(Refusal::Unfinished)).text.contains(QStringLiteral("Restart your PC")));
+    }
+
     void realAppsInstallUpdateAndGo()
     {
         const QString installers = qEnvironmentVariable("ICESUITE_TEST_INSTALLERS");
@@ -467,19 +576,19 @@ private slots:
                                    r.channel = testChannel();
                                    return r;
                                },
-                               [](const QString &app) { return app; }, [](const QString &app) { return findInstalled(app); }});
+                               [](const QString &app) { return app; }, [](const QString &app) { return findInstalled(app); }, [](const QString &) { return Listing::Known; }});
         const auto said = [&](const QString &text) { return actions.busyText(kApp).isEmpty() && actions.message(kApp).text.contains(text); };
         QVERIFY(findInstalled(kApp).entries.isEmpty());
         for (const QString &v : {QStringLiteral("1.0.0"), QStringLiteral("1.1.0")}) {
             version = v;
             actions.askInstall(kApp);
-            actions.choose(kApp, int(Choice::Start));
+            actions.choose(kApp, actions.number(kApp), int(Choice::Start));
             QTRY_VERIFY2_WITH_TIMEOUT(said(v + QStringLiteral(" is installed")), qPrintable(actions.message(kApp).text), 120000);
             QCOMPARE(findInstalled(kApp).entries.value(0).version, v);
         }
         QVERIFY(QFile::exists(QDir(installers).filePath(QStringLiteral("good-1.1.0.exe"))));      // discard() only deletes its own downloads
         actions.askRemove(kApp);
-        actions.choose(kApp, int(Choice::Start));
+        actions.choose(kApp, actions.number(kApp), int(Choice::Start));
         QTRY_VERIFY2_WITH_TIMEOUT(said(QStringLiteral("was removed")), qPrintable(actions.message(kApp).text), 120000);
         QVERIFY(findInstalled(kApp).entries.isEmpty());
         QVERIFY(system.recordedApps().isEmpty() && system.runFolders().isEmpty());

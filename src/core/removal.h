@@ -40,7 +40,7 @@ std::variant<Outcome, Refused> runRemoval(System &system, PreparedRemoval &&remo
 // The person keeps the app after a repair, or gives up on a removal that can't be checked, finished or repaired:
 // forget it. False while the uninstaller may still run, or when there is nothing to forget: after Result::KeepOrRemove the record
 // is gone already, so "keep" needs no call.
-bool forgetRemoval(System &system, const QString &app);
+std::optional<Refused> forgetRemoval(System &system, const QString &app);
 
 // What a removal came to, once it is over. Pure: looks at nothing else.
 Result judgeRemoval(const Inventory &before, const Inventory &after, const Remains &left);

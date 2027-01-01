@@ -10,7 +10,6 @@
 #include <QTimer>
 
 #include <memory>
-#include <utility>
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
 #include <QQmlApplicationEngine>
@@ -50,7 +49,8 @@ int main(int argc, char *argv[])
     RealWork work(system, &nam, dataFolder);
     Actions actions(work, {[&catalog](const QString &app, const QString &version) { return catalog.requestFor(app, version); },
                            [&catalog](const QString &app) { return catalog.nameOf(app); },
-                           [&catalog](const QString &app) { return catalog.installed(app); }});
+                           [&catalog](const QString &app) { return catalog.installed(app); },
+                           [&catalog](const QString &app) { return catalog.listing(app); }});
     QObject::connect(&actions, &Actions::installedChanged, &catalog, &CatalogModel::lookAgain);
 
     QQmlApplicationEngine engine;
@@ -95,9 +95,8 @@ int main(int argc, char *argv[])
     }
     else {
         // what an earlier run left unfinished, once the apps' names are known, or can't be
-        const auto recoverOnce = [&actions, done = std::make_shared<bool>(false)] { if (!std::exchange(*done, true)) actions.recover(); };
-        QObject::connect(&client, &icesuite::FeedClient::finished, &actions, recoverOnce);
-        QObject::connect(&client, &icesuite::FeedClient::failed, &actions, recoverOnce);
+        QObject::connect(&client, &icesuite::FeedClient::finished, &actions, &Actions::recover);
+        QObject::connect(&client, &icesuite::FeedClient::failed, &actions, &Actions::recover);
     }
     catalog.refresh();
     return app.exec();

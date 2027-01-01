@@ -36,7 +36,7 @@ Work::Done RealWork::remove(const RemovalRequest &request, const std::function<v
     return runRemoval(m_system, std::move(std::get<PreparedRemoval>(prepared)), stillRunning);
 }
 
-bool RealWork::forget(const QString &app) { return forgetRemoval(m_system, app); }
+std::optional<Refused> RealWork::forget(const QString &app) { return forgetRemoval(m_system, app); }
 void RealWork::recover(const RecoveryNews &news) { icesuite::recover(m_system, news); }
 
 void RealWork::fetch(const InstallRequest &request, std::function<void(qint64)> progress, std::function<void(const QString &, const QString &)> done)

@@ -3,6 +3,7 @@
 
 #include "feedclient.h"
 #include "inventory.h"
+#include "messages.h"
 #include "runner.h"
 
 #include <QAbstractListModel>
@@ -35,6 +36,7 @@ public:
     icesuite::Inventory installed(const QString &app) const { return m_installed.value(app); }
     void lookAgain(const QString &app);          // what is installed of this one
     QString nameOf(const QString &app) const;    // the id when the channel doesn't know it
+    Listing listing(const QString &app) const;
     // To install for this user: `version` if the channel still has it, otherwise the newest; nothing when none can be.
     std::optional<icesuite::InstallRequest> requestFor(const QString &app, const QString &version) const;
 

@@ -52,7 +52,8 @@ private slots:
         client.setChannelRoot(sourceFromText(QStringLiteral(FIXTURES_DIR "/channel")));
         CatalogModel catalog(&client);
         Actions actions(work, {[&](const QString &app, const QString &version) { return catalog.requestFor(app, version); },
-                               [&](const QString &app) { return catalog.nameOf(app); }, [&](const QString &app) { return catalog.installed(app); }});
+                               [&](const QString &app) { return catalog.nameOf(app); }, [&](const QString &app) { return catalog.installed(app); },
+                               [&](const QString &app) { return catalog.listing(app); }});
         connect(&actions, &Actions::installedChanged, &catalog, &CatalogModel::lookAgain);
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -63,12 +64,25 @@ private slots:
         QVERIFY2(!engine.rootObjects().isEmpty(), qPrintable(warnings.join(u'\n')));
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
+        window->resize(900, 700);                        // so that messages and rows are all in sight
         QSignalSpy loaded(&client, &FeedClient::finished);
         catalog.refresh();
+        QCOMPARE(int(catalog.listing(kApp)), int(Listing::Loading));
         QVERIFY(loaded.wait(20000));
 
         const auto button = [&](const QString &name) { return find(window->contentItem(), name); };
-        const auto click = [&](const QString &name) { QQuickItem *b = button(name); return b && QMetaObject::invokeMethod(b, "click"); };
+        // with the mouse, once the button takes clicks
+        const auto press = [&](const QString &name) {
+            QQuickItem *b = button(name);
+            if (!b) return false;
+            const QPoint at = b->mapToScene(QPointF(b->width() / 2, b->height() / 2)).toPoint();
+            if (!window->contentItem()->contains(window->contentItem()->mapFromScene(at))) return false;
+            QTest::mouseClick(window, Qt::LeftButton, {}, at);
+            return true;
+        };
+        const auto click = [&](const QString &name) {
+            return QTest::qWaitFor([&] { QQuickItem *b = button(name); return b && b->isEnabled(); }) && press(name);
+        };
         const auto choice = [](Choice c) { return QStringLiteral("choice-%1-%2").arg(kApp).arg(int(c)); };
         const auto label = [&](const QString &name) { QQuickItem *b = button(name); return b ? b->property("text").toString() : QString(); };
 
@@ -94,6 +108,28 @@ private slots:
         QTRY_VERIFY(button(choice(Choice::Start)));
         QVERIFY(click(choice(Choice::Start)));
         QTRY_COMPARE(label(QStringLiteral("action-") + kApp), QStringLiteral("Install"));
+
+        // a question for another app waits below this one's
+        const QString other = QStringLiteral("icesuite-hello-compose");
+        QTRY_VERIFY(button(choice(Choice::Dismiss)));
+        QVERIFY(click(choice(Choice::Dismiss)));         // that it was removed
+        QTRY_VERIFY(!button(choice(Choice::Dismiss)));
+        work.neverArrives = true;                        // no result that would move the messages once more
+        actions.askRemove(other);
+        QVERIFY(click(QStringLiteral("action-") + kApp));
+        QTRY_VERIFY(button(choice(Choice::Start)));
+        const QString second = QStringLiteral("choice-%1-%2").arg(other).arg(int(Choice::Start));
+        QVERIFY(click(choice(Choice::Start)));           // the first click answers the first question
+        work.clear();
+        QTest::qWait(100);                               // it has moved up
+        QVERIFY(press(second));                          // the second one comes at once, on the next question's button
+        QTest::qWait(50);
+        QVERIFY(!work.calls().contains(QStringLiteral("remove ") + other));
+        QVERIFY(!actions.message(other).isEmpty());      // not answered
+        actions.cancelDownload(kApp);
+        QVERIFY(click(second));                          // but it can be, a moment later
+        QTRY_VERIFY(work.calls().contains(QStringLiteral("remove ") + other));
+        QTRY_VERIFY(actions.busyText(other).isEmpty() && actions.busyText(kApp).isEmpty());
 
         work.closable = false;
         window->close();

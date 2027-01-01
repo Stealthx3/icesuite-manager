@@ -12,6 +12,14 @@ ApplicationWindow {
     title: qsTr("IceSuite Manager")
     onClosing: close => { close.accepted = actions.mayClose() }
 
+    // A new message, or one that moved, can't be answered at once: the second click of a double click would hit it unread.
+    Timer { id: settling; interval: Qt.styleHints.mouseDoubleClickInterval + 250 }
+    Connections {
+        target: actions
+        function onMessagesChanged() { settling.restart() }
+        function onCloseNoticeChanged() { settling.restart() }
+    }
+
     header: ToolBar {
         RowLayout {
             anchors.fill: parent
@@ -88,7 +96,7 @@ ApplicationWindow {
                                 required property var modelData
                                 objectName: "choice-" + message.modelData.app + "-" + modelData.choice
                                 text: modelData.label
-                                onClicked: actions.choose(message.modelData.app, modelData.choice)
+                                onClicked: actions.choose(message.modelData.app, message.modelData.number, modelData.choice)
                             }
                         }
                     }

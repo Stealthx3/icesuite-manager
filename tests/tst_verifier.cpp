@@ -437,7 +437,7 @@ private slots:
         QElapsedTimer since;
         since.start();
         bool good = false;
-        while (!good && since.elapsed() < 400000) {
+        while (!good && since.elapsed() < 220000) {
             good = verdictOn("gone").ok;
             qInfo("MEASURED %lld s: good %d, asked %d", since.elapsed() / 1000, int(good), asked["gone"]);
             if (!good) QTest::qWait(10000);

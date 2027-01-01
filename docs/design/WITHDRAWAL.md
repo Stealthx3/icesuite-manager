@@ -71,7 +71,7 @@ To put it right, the owner starts the job by hand, which also switches it on aga
 ## A clock that is wrong
 
 The manager knows a time that it can't be earlier than: the latest of its own build date, every signed date it has accepted, and the
-latest time it has seen before.
+latest time that our web server confirmed within a day (not the PC's clock alone: one that once ran ahead would lock the person out).
 
 - **The clock is behind that:** it is wrong. The manager says so and installs nothing until it is right.
 - **The clock is ahead:** the list looks too old. The manager compares with the time our web server gives, and says which of the two it is.

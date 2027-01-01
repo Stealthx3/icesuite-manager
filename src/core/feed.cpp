@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <functional>
+#include <utility>
 
 namespace icesuite {
 
@@ -254,6 +255,13 @@ Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &index
     if (!(str(o, "channel", p.value.channel, why) & dateTime(o, "updated", p.value.updated, why))) {
         p.errors << why; return p;
     }
+    // Only a signed list needs these, and signedlist.cpp refuses one without them. A date without its time zone isn't one.
+    constexpr qint64 mostExact = 9007199254740991;                   // the largest whole number that JSON's readers agree on
+    if (const QJsonValue n = o.value(u"sequence"); n.isDouble() && n.toInteger(-1) >= 1 && n.toInteger(-1) <= mostExact) p.value.sequence = n.toInteger();
+    for (const auto &[key, date] : {std::pair{"signedAt", &p.value.signedAt}, std::pair{"expires", &p.value.expires}}) {
+        const QDateTime t = QDateTime::fromString(o.value(QLatin1String(key)).toString(), Qt::ISODate);
+        if (t.isValid() && t.timeSpec() != Qt::LocalTime) *date = t;
+    }
     const QJsonValue apps = o.value(u"apps");
     if (!apps.isArray()) { p.errors << QStringLiteral("'apps' is not a list"); return p; }
     if (apps.toArray().size() > kMaxApps) {
@@ -268,6 +276,7 @@ Parsed<ChannelIndex> parseChannelIndex(const QByteArray &json, const QUrl &index
         str(a, "summary", e.summary, w, false);
         str(a, "version", e.version, w, false);
         str(a, "minManagerVersion", e.minManagerVersion, w, false);
+        if (const QString sum = a.value(u"feedSha256").toString(); hexRe().match(sum).hasMatch()) e.feedSha256 = QByteArray::fromHex(sum.toLatin1());
         QString icon;
         if (str(a, "icon", icon, w, false) && !icon.isEmpty()) {
             const QUrl u = indexUrl.resolved(QUrl(icon));

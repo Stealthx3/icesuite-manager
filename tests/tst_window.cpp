@@ -3,6 +3,8 @@
 #include "catalogmodel.h"
 #include "fakework.h"
 
+#include <QDir>
+#include <QImage>
 #include <QNetworkAccessManager>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -12,6 +14,9 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTest>
+#include <QThread>
+
+#include <atomic>
 
 using namespace icesuite;
 
@@ -33,6 +38,58 @@ struct Entry {
     void set(const QString &version) { list.setValue(uninstallKeyFor(kApp) + QStringLiteral("/DisplayVersion"), version); list.sync(); }
     ~Entry() { list.remove(uninstallKeyFor(kApp)); list.sync(); }
 };
+QString choice(Choice c) { return QStringLiteral("choice-%1-%2").arg(kApp).arg(int(c)); }
+
+// The window as the program opens it, but with the fixture channel and the stand-in.
+struct Shown {
+    Entry entry;
+    FakeWork work;
+    std::atomic<bool> go{false};
+    void waitForGo() const { while (!go && !work.stopped) QThread::msleep(10); }        // for a step on the worker thread
+    QNetworkAccessManager nam;
+    FeedClient client{&nam};
+    CatalogModel catalog{&client};
+    Actions actions{work, {[this](const QString &app, const QString &version) { return catalog.requestFor(app, version); },
+                           [this](const QString &app) { return catalog.nameOf(app); }, [this](const QString &app) { return catalog.installed(app); },
+                           [this](const QString &app) { return catalog.listing(app); }}};
+    QQmlApplicationEngine engine;
+    QStringList warnings;
+    QQuickWindow *window = nullptr;
+
+    bool open()
+    {
+        work.installs = [this](const InstallRequest &r, const std::function<void()> &) -> Work::Done { entry.set(r.release.version); return Outcome{Result::Installed, r.app, r.release.version, 0}; };
+        work.removes = [this](const RemovalRequest &r, const std::function<void()> &) -> Work::Done { entry.list.remove(uninstallKeyFor(r.app)); entry.list.sync(); return Outcome{Result::Removed, r.app, {}, 0, Record::Kind::Removal}; };
+        client.setChannelRoot(sourceFromText(QStringLiteral(FIXTURES_DIR "/channel")));
+        QObject::connect(&actions, &Actions::installedChanged, &catalog, &CatalogModel::lookAgain);
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine, [this](const QList<QQmlError> &all) { for (const QQmlError &e : all) warnings << e.toString(); });
+        engine.rootContext()->setContextProperty(QStringLiteral("actions"), &actions);
+        engine.rootContext()->setContextProperty(QStringLiteral("catalog"), &catalog);
+        engine.loadFromModule("IceSuite.Manager", "Main");
+        window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        if (!window) return false;
+        QSignalSpy loaded(&client, &FeedClient::finished);
+        catalog.refresh();
+        return catalog.listing(kApp) == Listing::Loading && loaded.wait(20000);
+    }
+    QQuickItem *button(const QString &name) const { return find(window->contentItem(), name); }
+    QString label(const QString &name) const { QQuickItem *b = button(name); return b ? b->property("text").toString() : QString(); }
+    // with the mouse
+    bool press(const QString &name) const
+    {
+        QQuickItem *b = button(name);
+        if (!b) return false;
+        const QPoint at = b->mapToScene(QPointF(b->width() / 2, b->height() / 2)).toPoint();
+        if (!window->contentItem()->contains(window->contentItem()->mapFromScene(at))) return false;
+        QTest::mouseClick(window, Qt::LeftButton, {}, at);
+        return true;
+    }
+    // once the button takes clicks
+    bool click(const QString &name) const
+    {
+        return QTest::qWaitFor([&] { QQuickItem *b = button(name); return b && b->isEnabled(); }) && press(name);
+    }
+};
 } // namespace
 
 class TstWindow : public QObject
@@ -43,102 +100,98 @@ private slots:
 
     void installUpdateRemoveAndClose()
     {
-        Entry entry;
-        FakeWork work;
-        work.installs = [&](const InstallRequest &r, const std::function<void()> &) -> Work::Done { entry.set(r.release.version); return Outcome{Result::Installed, r.app, r.release.version, 0}; };
-        work.removes = [&](const RemovalRequest &r, const std::function<void()> &) -> Work::Done { entry.list.remove(uninstallKeyFor(r.app)); entry.list.sync(); return Outcome{Result::Removed, r.app, {}, 0, Record::Kind::Removal}; };
-        QNetworkAccessManager nam;
-        FeedClient client(&nam);
-        client.setChannelRoot(sourceFromText(QStringLiteral(FIXTURES_DIR "/channel")));
-        CatalogModel catalog(&client);
-        Actions actions(work, {[&](const QString &app, const QString &version) { return catalog.requestFor(app, version); },
-                               [&](const QString &app) { return catalog.nameOf(app); }, [&](const QString &app) { return catalog.installed(app); },
-                               [&](const QString &app) { return catalog.listing(app); }});
-        connect(&actions, &Actions::installedChanged, &catalog, &CatalogModel::lookAgain);
-        QQmlApplicationEngine engine;
-        QStringList warnings;
-        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &all) { for (const QQmlError &e : all) warnings << e.toString(); });
-        engine.rootContext()->setContextProperty(QStringLiteral("actions"), &actions);
-        engine.rootContext()->setContextProperty(QStringLiteral("catalog"), &catalog);
-        engine.loadFromModule("IceSuite.Manager", "Main");
-        QVERIFY2(!engine.rootObjects().isEmpty(), qPrintable(warnings.join(u'\n')));
-        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-        QVERIFY(window);
-        window->resize(900, 700);                        // so that messages and rows are all in sight
-        QSignalSpy loaded(&client, &FeedClient::finished);
-        catalog.refresh();
-        QCOMPARE(int(catalog.listing(kApp)), int(Listing::Loading));
-        QVERIFY(loaded.wait(20000));
+        Shown w;
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        w.window->resize(900, 700);                      // so that messages and rows are all in sight
+        QTRY_COMPARE(w.label(QStringLiteral("action-") + kApp), QStringLiteral("Install"));
+        QVERIFY(!w.button(QStringLiteral("remove-") + kApp));
+        QVERIFY(w.click(QStringLiteral("action-") + kApp));
+        QTRY_VERIFY(w.button(choice(Choice::Start)));
+        QVERIFY(w.work.calls().isEmpty());
+        QVERIFY(w.click(choice(Choice::Start)));
+        QTRY_VERIFY(w.button(QStringLiteral("remove-") + kApp));
+        QCOMPARE(w.label(QStringLiteral("action-") + kApp), QStringLiteral("Repair"));
+        QTRY_VERIFY(w.button(choice(Choice::Dismiss)));
+        QVERIFY(w.click(choice(Choice::Dismiss)));
+        QTRY_VERIFY(!w.button(choice(Choice::Dismiss)));
 
-        const auto button = [&](const QString &name) { return find(window->contentItem(), name); };
-        // with the mouse, once the button takes clicks
-        const auto press = [&](const QString &name) {
-            QQuickItem *b = button(name);
-            if (!b) return false;
-            const QPoint at = b->mapToScene(QPointF(b->width() / 2, b->height() / 2)).toPoint();
-            if (!window->contentItem()->contains(window->contentItem()->mapFromScene(at))) return false;
-            QTest::mouseClick(window, Qt::LeftButton, {}, at);
-            return true;
-        };
-        const auto click = [&](const QString &name) {
-            return QTest::qWaitFor([&] { QQuickItem *b = button(name); return b && b->isEnabled(); }) && press(name);
-        };
-        const auto choice = [](Choice c) { return QStringLiteral("choice-%1-%2").arg(kApp).arg(int(c)); };
-        const auto label = [&](const QString &name) { QQuickItem *b = button(name); return b ? b->property("text").toString() : QString(); };
+        w.entry.set(QStringLiteral("0.1.0"));
+        w.catalog.lookAgain(kApp);
+        QTRY_COMPARE(w.label(QStringLiteral("action-") + kApp), QStringLiteral("Update"));
+        QCOMPARE(w.catalog.requestFor(kApp, QStringLiteral("0.1.0"))->release.version, QStringLiteral("0.1.0"));
+        QCOMPARE(w.catalog.requestFor(kApp, QStringLiteral("9.9.9"))->release.version, QStringLiteral("0.1.1"));
 
-        QTRY_COMPARE(label(QStringLiteral("action-") + kApp), QStringLiteral("Install"));
-        QVERIFY(!button(QStringLiteral("remove-") + kApp));
-        QVERIFY(click(QStringLiteral("action-") + kApp));
-        QTRY_VERIFY(button(choice(Choice::Start)));
-        QVERIFY(work.calls().isEmpty());
-        QVERIFY(click(choice(Choice::Start)));
-        QTRY_VERIFY(button(QStringLiteral("remove-") + kApp));
-        QCOMPARE(label(QStringLiteral("action-") + kApp), QStringLiteral("Repair"));
-        QTRY_VERIFY(button(choice(Choice::Dismiss)));
-        QVERIFY(click(choice(Choice::Dismiss)));
-        QTRY_VERIFY(!button(choice(Choice::Dismiss)));
-
-        entry.set(QStringLiteral("0.1.0"));
-        catalog.lookAgain(kApp);
-        QTRY_COMPARE(label(QStringLiteral("action-") + kApp), QStringLiteral("Update"));
-        QCOMPARE(catalog.requestFor(kApp, QStringLiteral("0.1.0"))->release.version, QStringLiteral("0.1.0"));
-        QCOMPARE(catalog.requestFor(kApp, QStringLiteral("9.9.9"))->release.version, QStringLiteral("0.1.1"));
-
-        QVERIFY(click(QStringLiteral("remove-") + kApp));
-        QTRY_VERIFY(button(choice(Choice::Start)));
-        QVERIFY(click(choice(Choice::Start)));
-        QTRY_COMPARE(label(QStringLiteral("action-") + kApp), QStringLiteral("Install"));
+        QVERIFY(w.click(QStringLiteral("remove-") + kApp));
+        QTRY_VERIFY(w.button(choice(Choice::Start)));
+        QVERIFY(w.click(choice(Choice::Start)));
+        QTRY_COMPARE(w.label(QStringLiteral("action-") + kApp), QStringLiteral("Install"));
 
         // a question for another app waits below this one's
         const QString other = QStringLiteral("icesuite-hello-compose");
-        QTRY_VERIFY(button(choice(Choice::Dismiss)));
-        QVERIFY(click(choice(Choice::Dismiss)));         // that it was removed
-        QTRY_VERIFY(!button(choice(Choice::Dismiss)));
-        work.neverArrives = true;                        // no result that would move the messages once more
-        actions.askRemove(other);
-        QVERIFY(click(QStringLiteral("action-") + kApp));
-        QTRY_VERIFY(button(choice(Choice::Start)));
+        QTRY_VERIFY(w.button(choice(Choice::Dismiss)));
+        QVERIFY(w.click(choice(Choice::Dismiss)));         // that it was removed
+        QTRY_VERIFY(!w.button(choice(Choice::Dismiss)));
+        w.work.neverArrives = true;                        // no result that would move the messages once more
+        w.actions.askRemove(other);
+        QVERIFY(w.click(QStringLiteral("action-") + kApp));
+        QTRY_VERIFY(w.button(choice(Choice::Start)));
         const QString second = QStringLiteral("choice-%1-%2").arg(other).arg(int(Choice::Start));
-        QVERIFY(click(choice(Choice::Start)));           // the first click answers the first question
-        work.clear();
+        QVERIFY(w.click(choice(Choice::Start)));           // the first click answers the first question
+        w.work.clear();
         QTest::qWait(100);                               // it has moved up
-        QVERIFY(press(second));                          // the second one comes at once, on the next question's button
+        QVERIFY(w.press(second));                          // the second one comes at once, on the next question's button
         QTest::qWait(50);
-        QVERIFY(!work.calls().contains(QStringLiteral("remove ") + other));
-        QVERIFY(!actions.message(other).isEmpty());      // not answered
-        actions.cancelDownload(kApp);
-        QVERIFY(click(second));                          // but it can be, a moment later
-        QTRY_VERIFY(work.calls().contains(QStringLiteral("remove ") + other));
-        QTRY_VERIFY(actions.busyText(other).isEmpty() && actions.busyText(kApp).isEmpty());
+        QVERIFY(!w.work.calls().contains(QStringLiteral("remove ") + other));
+        QVERIFY(!w.actions.message(other).isEmpty());      // not answered
+        w.actions.cancelDownload(kApp);
+        QVERIFY(w.click(second));                          // but it can be, a moment later
+        QTRY_VERIFY(w.work.calls().contains(QStringLiteral("remove ") + other));
+        QTRY_VERIFY(w.actions.busyText(other).isEmpty() && w.actions.busyText(kApp).isEmpty());
 
-        work.closable = false;
-        window->close();
-        QVERIFY(window->isVisible() && !work.stopped);
-        QTRY_VERIFY(button(QStringLiteral("closeNotice")));
-        work.closable = true;
-        window->close();
-        QVERIFY(!window->isVisible() && work.stopped);
-        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+        w.work.closable = false;
+        w.window->close();
+        QVERIFY(w.window->isVisible() && !w.work.stopped);
+        QTRY_VERIFY(w.button(QStringLiteral("closeNotice")));
+        w.work.closable = true;
+        w.window->close();
+        QVERIFY(!w.window->isVisible() && w.work.stopped);
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join(u'\n')));
+    }
+
+    // For people to look at; CI keeps them. What they show is checked above and in tst_actions.
+    void pictures()
+    {
+        const QString folder = qEnvironmentVariable("ICESUITE_TEST_PICTURES");
+        if (folder.isEmpty()) QSKIP("ICESUITE_TEST_PICTURES not set");
+        QVERIFY(QDir().mkpath(folder));
+        Shown w;
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        w.work.installs = [&](const InstallRequest &r, const std::function<void()> &) -> Work::Done { w.waitForGo(); return Outcome{Result::Failed, r.app, r.release.version, 5}; };
+        const auto take = [&](const QString &name) {
+            QTest::qWait(1500);                          // drawn, and the buttons take clicks again
+            const QImage all = w.window->grabWindow();
+            return !all.isNull() && all.width() >= w.window->width() && all.save(QDir(folder).filePath(name));
+        };
+        QTRY_VERIFY(w.button(QStringLiteral("action-") + kApp));
+        QVERIFY(take(QStringLiteral("1-list.png")));
+        QVERIFY(w.click(QStringLiteral("action-") + kApp));
+        QTRY_VERIFY(w.button(choice(Choice::Start)));
+        QVERIFY(take(QStringLiteral("2-question-install.png")));
+        QVERIFY(w.click(choice(Choice::Start)));
+        QTRY_VERIFY(w.label(QStringLiteral("busy-") + kApp).startsWith(QStringLiteral("Installing")));
+        QVERIFY(take(QStringLiteral("3-installing.png")));
+        w.go = true;
+        QTRY_VERIFY(w.button(choice(Choice::TryAgain)));
+        QVERIFY(take(QStringLiteral("4-failed.png")));
+        w.work.installs = [](const InstallRequest &, const std::function<void()> &) -> Work::Done { return Refused{Refusal::Older, QStringLiteral("0.2.0")}; };
+        QVERIFY(w.click(choice(Choice::TryAgain)));
+        QTRY_VERIFY(w.button(choice(Choice::InstallAnyway)));
+        QVERIFY(take(QStringLiteral("5-question-older.png")));
+        w.entry.set(QStringLiteral("0.1.1"));
+        w.catalog.lookAgain(kApp);
+        w.actions.askRemove(kApp);
+        QTRY_VERIFY(w.button(choice(Choice::Start)));
+        QVERIFY(take(QStringLiteral("6-question-remove.png")));
     }
 };
 

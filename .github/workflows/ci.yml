@@ -82,18 +82,26 @@ jobs:
           Set-Content "$kit\commit.txt" "${{ github.event.pull_request.head.sha || github.sha }}"
           Compress-Archive "$kit\*" lab-kit.zip
           function Part { powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 @args; if ($LASTEXITCODE) { throw "$args failed" } }
+          # automatic sign-in was off before the visit, and somebody else turns it on meanwhile (icesuite-lab's own script is played)
+          $winlogon = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
+          Set-ItemProperty $winlogon AutoAdminLogon "0"
+          New-Item -ItemType Directory -Force C:\icesuite-lab | Out-Null
+          Set-Content C:\icesuite-lab\autologon.ps1 "if (`$args[0] -eq 'off') { Set-ItemProperty '$winlogon' AutoAdminLogon '0' }; exit 0"
+          New-Item -ItemType Directory -Force "$env:TEMP\icesuite-desktop-before" | Out-Null       # there before the visit: not ours to delete
+          $wrong = @()
           Part -Part setup -Kit (Resolve-Path lab-kit.zip).Path
+          Set-ItemProperty $winlogon AutoAdminLogon "1"
           # a real standard account: the one place on this runner where the manager isn't an administrator
           try { Part -Part flush; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 -Part quiet -Case once; Part -Part normal -Who standard } finally { Part -Part cleanup -Kit "$env:RUNNER_TEMP\compared" }
           if (Test-Path C:\icesuite-manager-lab) { throw "the folder of the visit stayed" }
+          if ((Get-ItemProperty $winlogon).AutoAdminLogon -ne "1") { $wrong += "automatic sign-in was turned off, though the visit hadn't turned it on" }
           # the comparison at the end must see what it is there for: one thing of each kind is left behind on purpose
-          $winlogon = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
           Set-ItemProperty $winlogon AutoAdminLogon "0"
           Part -Part setup -Kit (Resolve-Path lab-kit.zip).Path
-          # as after a kill: automatic sign-in still on (icesuite-lab's own script is played), a step of the visit and a task still running
+          # as after a kill: automatic sign-in still on, a step of the visit and a task still running, and a folder whose task a power cut lost
           Set-ItemProperty $winlogon AutoAdminLogon "1"
-          New-Item -ItemType Directory -Force C:\icesuite-lab | Out-Null
-          Set-Content C:\icesuite-lab\autologon.ps1 "if (`$args[0] -eq 'off') { Set-ItemProperty '$winlogon' AutoAdminLogon '0' }; exit 0"
+          New-Item -ItemType Directory -Force "$env:TEMP\icesuite-desktop-lost" | Out-Null
+          [IO.File]::WriteAllText("$env:TEMP\icesuite-desktop-lost\a.txt", "x")
           $step = Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -File C:\icesuite-manager-lab\guest.ps1 -Part halfway -Case signout-remove-files" -PassThru
           Register-ScheduledTask icesuite-desktop-left -User SYSTEM -Action (New-ScheduledTaskAction -Execute ping.exe -Argument "-n 900 127.0.0.1") | Out-Null
           Start-ScheduledTask icesuite-desktop-left
@@ -113,10 +121,14 @@ jobs:
           Set-LocalUser icesuite-std -Description "someone's"
           $held = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\icesuite-live-slow"
           $lock = [IO.File]::Open("$held\held.txt", "Create", "Write", "None")
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lab\guest.ps1 -Part cleanup -Kit "$env:RUNNER_TEMP\differs"
+          # the last visit's own script, with the host's note beside it that the visit turned automatic sign-in on
+          $end = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP "end")
+          Copy-Item scripts\lab\guest.ps1, scripts\lab\end.ps1 $end
+          Set-Content "$end\automatic-sign-in-was-off" ""
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$end\end.ps1"
           $code = $LASTEXITCODE; $lock.Close()
           if ($code -ne 1) { throw "the comparison saw no difference" }
-          $seen = Get-Content "$env:RUNNER_TEMP\differs\comparison.txt"
+          $seen = Get-Content "$end\results\comparison.txt"
           foreach ($kind in "entry", "Run", "folder", "planned") {
             if (-not ($seen -match "^FAIL new since before the visit: ${kind}: .*left-behind")) { throw "the comparison missed: $kind" }
           }
@@ -128,6 +140,9 @@ jobs:
           if (-not $step.HasExited) { throw "a step of the visit still runs" }
           if (Get-ScheduledTask icesuite-desktop-left -ErrorAction SilentlyContinue) { throw "a running task stayed" }
           if ((Get-ItemProperty $winlogon).AutoAdminLogon -ne "0") { throw "automatic sign-in stayed on" }
+          if (Test-Path "$env:TEMP\icesuite-desktop-lost") { $wrong += "a folder of 'win desktop' without its task stayed" }
+          if (-not (Test-Path "$env:TEMP\icesuite-desktop-before")) { $wrong += "a folder from before the visit was deleted" }
+          if ($wrong) { throw ($wrong -join "; ") }
           # a second clean-up finds its state again, and the profile of an account that is gone by now
           if (-not (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'")) { throw "there is no profile to delete" }
           Remove-LocalUser icesuite-std
@@ -174,7 +189,7 @@ jobs:
           path: dist/
   scripts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15      # a failing run waits for more than a green one, and should still reach its end
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: shellcheck scripts/*.sh tests/lab-visit/*.sh

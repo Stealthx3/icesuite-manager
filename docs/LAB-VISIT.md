@@ -72,6 +72,8 @@ With the shipped program itself, as an ordinary user, by a person at the guest's
 - The window closed during a download, an install and a removal. The manager killed, then what it says at the next start.
 - An app that is installed for everyone. The manager started as administrator.
 - Everything with the keyboard only, and with Narrator.
+- Windows' high-contrast mode: the buttons and messages draw their own background and edge. Can everything be read, and is it
+  visible where the keyboard is?
 - A real sign-out during an install and during a removal: what Windows shows, and whether the manager is ended before the
   installer. Once with "sign out anyway" in the middle, once cancelled, and once with more than 10 seconds of waiting on
   Windows' screen. Then a forced shutdown (`shutdown /s /f`), which doesn't ask the manager.

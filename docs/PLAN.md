@@ -57,6 +57,9 @@ This file tracks it as checkboxes. Dates are forecasts; work starts when its dep
 - [ ] Signing of the app list, method agreed by the owner (31 Dec, row 2n): one ECDSA P-256 signature over the whole list,
       checked by Windows itself, one key and a spare for each channel. The owner makes the keys later in their own sitting;
       until then nothing is signed or created
+      - [x] The check itself, with keys made inside the tests (`src/core/signedlist.h`): signature, number, dates, the spare, 30 days
+      - [ ] The manager uses it: fetches `index.json.sig`, both again once if they don't match, each feed by its checksum, the list kept on
+            disk, asked with every question and again before the installer starts. The list's `withdrawn` entries
 
 ## P2 The interface (waits for IceTheme)
 - [ ] Catalog, app pages, updates, settings, the first-run update question; icereport for failures

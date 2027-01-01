@@ -81,12 +81,17 @@ struct IndexEntry {
     QUrl feed;                  // resolved against the index's own address
     QString version;            // the newest release's version
     QString minManagerVersion;
+    QByteArray feedSha256;      // 32 raw bytes; only in a signed list
 };
 
 struct ChannelIndex {
     int indexVersion = 0;
     QString channel;
     QDateTime updated;
+    // Only in a signed list (signedlist.h). Here they are only read, whoever wrote them; empty when they are missing or off.
+    qint64 sequence = 0;        // one more with each list
+    QDateTime signedAt;
+    QDateTime expires;
     QList<IndexEntry> apps;
 };
 

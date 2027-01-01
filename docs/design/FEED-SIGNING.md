@@ -119,6 +119,22 @@ Only Windows. Nobody should read "the feeds are signed" as more than that:
 | Jellyfin plug-ins | **Not signed.** The list carries checksums only |
 | Container images | Their digests; not part of this site |
 
+## The exact form (for icesuite-release)
+
+Built and tested in the manager with keys made inside the tests (`src/core/signedlist.cpp`); nothing uses it yet.
+
+- `windows/index.json.sig`: what `openssl dgst -sha256 -sign KEY windows/index.json` writes, as it is (binary DER, at most 72 bytes).
+- In `windows/index.json`, all required in a signed list: `sequence` (a whole number from 1), `signedAt` and `expires` (with their time zone,
+  such as `2027-03-03T12:00:00Z`), and `feedSha256` for each app (64 lowercase hex digits). An app without it is left out.
+- The manager carries each public key as its 64 bytes X and Y, with the lowest number it accepts from it.
+
+**Two details decided while building:**
+
+- **What is remembered goes by the key itself,** not by "main" and "spare". The next manager brings a new pair with the old spare as its main
+  key, and a retired key must stay retired.
+- **This PC's clock alone is never remembered as a known time,** only signed dates and times that our server confirmed within a day. Otherwise a clock that
+  once ran years ahead would make the right time look wrong ever after, and nothing could be installed.
+
 **Order:** the owner agrees (row 2n); icesuite-release adds the fields and the signing step; the owner makes the keys in the
 stable-key sitting; the manager requires the signature from its next version. The manager's checking code may be written
 earlier, against keys made inside a test run and never stored.

@@ -202,6 +202,8 @@ std::variant<PreparedInstall, Refused> prepare(System &system, const InstallRequ
     return p;
 }
 
+Refusal whyRefused(const Verdict &) { return Refusal::CheckFailed; }
+
 struct Runner {
     static std::variant<Outcome, Refused> run(System &system, PreparedInstall p, const std::function<void()> &stillRunning)
     {

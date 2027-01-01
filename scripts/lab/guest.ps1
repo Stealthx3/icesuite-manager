@@ -15,6 +15,7 @@ $ErrorActionPreference = 'Stop'
 $root = 'C:\icesuite-manager-lab'
 $probe = "$root\kit\lab-probe.exe"; $installers = "$root\kit\installers"; $out = "$root\out"; $secret = "$root\secret"
 $accounts = 'icesuite-std', 'icesuite-adm'
+$sids = "$root\accounts.txt"
 $ourMark = 'icesuite-manager lab visit'             # the accounts' description: only accounts with it are ever deleted
 $uninstall = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $failed = 0
@@ -106,6 +107,7 @@ function OurPrograms {
   Get-Process | Where-Object { $p = $_; $p.Name -match '^installer-[0-9a-f]{8}' -or ($p.Path -and @($places | Where-Object { $p.Path -like $_ })) }
 }
 # What the visit could change, one line each: written down before its first change and compared at its end.
+function SignsInByItself { (Get-Item 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon').GetValue('AutoAdminLogon') -eq '1' }
 function MachineState {
   $lines = @()
   foreach ($hive in 'HKCU:', 'HKLM:') {
@@ -136,6 +138,7 @@ function MachineState {
   foreach ($t in @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'icesuite-*' })) { $lines += "task: $($t.TaskName)" }
   foreach ($t in @(Get-ChildItem $env:TEMP -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(is-.*\.tmp|_iu.*|icesuite-.*)$' })) { $lines += "temp: $($t.Name)" }
   foreach ($p in @(OurPrograms)) { $lines += "running: $($p.Name)" }
+  $lines += "sign-in: automatic sign-in is $(if (SignsInByItself) { 'on' } else { 'off' })"
   @($lines | ForEach-Object { $_ -replace '[\r\n]+', ' ' } | Sort-Object -Unique)
 }
 
@@ -177,6 +180,7 @@ switch ($Part) {
       $password = 'aA1-' + [Convert]::ToBase64String($bytes)
       [IO.File]::WriteAllText("$secret\$a", $password)
       New-LocalUser $a -Password (ConvertTo-SecureString $password -AsPlainText -Force) -PasswordNeverExpires -Description $ourMark | Out-Null
+      [IO.File]::AppendAllText($sids, "$a $((Get-LocalUser $a).SID.Value)`r`n")        # finds the profile when the account is gone
     }
     Add-LocalGroupMember -SID S-1-5-32-545 -Member 'icesuite-std'
     Add-LocalGroupMember -SID S-1-5-32-544 -Member 'icesuite-adm'
@@ -267,7 +271,7 @@ switch ($Part) {
     if ($what -eq 'install') { Start-Sleep 3 }                            # the slow installer waits 8 s before it copies
     elseif ($moment -eq 'files') {
       if (-not (Until 60 { -not (Listed $many) })) { throw 'the entry never went' }
-      if (-not (DatThere $many)) { Say 'MISSED: it was over before the cut' }
+      if (-not (DatThere $many)) { Say 'MISSED: it was over before the cut'; exit 3 }
     } elseif ($moment -eq 'done') {
       if (-not (Until 180 { OthersSaid 'run' $Case 'result Removed ' })) { throw 'it was never removed' }
       Start-Sleep -Milliseconds 1500
@@ -292,6 +296,16 @@ switch ($Part) {
       foreach ($i in 1..5) { try { & $do; return } catch { $why = "$_"; Start-Sleep 2 } }
       $script:left += "$what ($why)"
     }
+    # After a kill the step that ran then still goes on: it could install the next app, or restart Windows, beside this.
+    # This script itself runs from the visit's own folder, not from there.
+    function NewTasks { Get-ScheduledTask | Where-Object { $_.TaskName -like 'icesuite-desktop-*' -and $before -notcontains "task: $($_.TaskName)" } }
+    Step 'the step that was running' {
+      NewTasks | Where-Object { "$($_.State)" -ne 'Ready' } | Stop-ScheduledTask
+      $steps = { Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like "*$root\guest.ps1*" } }
+      foreach ($p in @(& $steps)) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+      Start-Sleep 1
+      if (@(& $steps)) { throw 'it still runs' }
+    }
     Step 'programs still running' {
       foreach ($p in @(OurPrograms)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
       Start-Sleep 1
@@ -301,13 +315,20 @@ switch ($Part) {
     Step 'the task with the other account' { Get-ScheduledTask | Where-Object { $_.TaskName -eq 'icesuite-manager-lab' } | Unregister-ScheduledTask -Confirm:$false }
     foreach ($a in $accounts) {
       $user = Get-LocalUser $a -ErrorAction SilentlyContinue
-      if (-not $user) { continue }
-      if ($user.Description -ne $ourMark) { $script:left += "the account $a isn't ours: left alone"; continue }
-      Step "the account $a" { Disable-LocalUser $a }
-      Step "the profile of $a" { Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID)'" | Remove-CimInstance }
+      if ($user -and $user.Description -ne $ourMark) { $script:left += "the account $a isn't ours: left alone"; continue }
+      $sid = if ($user) { $user.SID.Value } elseif (Test-Path $sids) { ([IO.File]::ReadAllLines($sids) -match "^$a ") -replace '^\S+ ' | Select-Object -Last 1 }
+      if ($user) { Step "the account $a" { Disable-LocalUser $a } }
+      if ($sid) { Step "the profile of $a" { Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" | Remove-CimInstance } }
       Step "the account $a" { if (Get-LocalUser $a -ErrorAction SilentlyContinue) { Remove-LocalUser $a } }
     }
     Step 'the passwords' { if (Test-Path $secret) { Remove-Item $secret -Recurse -Force } }
+    Step 'automatic sign-in, turned on for the visit' {
+      if ($before -contains 'sign-in: automatic sign-in is off' -and (SignsInByItself)) {
+        $tool = 'C:\icesuite-lab\autologon.ps1'                             # icesuite-lab's own; it deletes the stored password too
+        if (Test-Path $tool) { powershell -NoProfile -ExecutionPolicy Bypass -File $tool off $env:USERNAME $env:COMPUTERNAME | Out-Null }
+        if ((SignsInByItself) -or $LASTEXITCODE) { throw 'run: win autologon off' }
+      }
+    }
     Step 'the second drive' {
       if (Test-Path "$root\drive.vhd") {
         [IO.File]::WriteAllLines("$root\diskpart.txt", [string[]]("select vdisk file=`"$root\drive.vhd`"", 'detach vdisk'))
@@ -319,16 +340,26 @@ switch ($Part) {
     Step "the manager's own folder" { $d = "$env:LOCALAPPDATA\IceSuite Manager Lab"; if (Test-Path $d) { Remove-Item $d -Recurse -Force } }
     # what 'win desktop' couldn't tidy up when the session or the power went
     Step "'win desktop' tasks" {
-      foreach ($t in @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'icesuite-desktop-*' -and "$($_.State)" -eq 'Ready' -and $before -notcontains "task: $($_.TaskName)" })) {
+      foreach ($t in @(NewTasks)) {
         Unregister-ScheduledTask -TaskName $t.TaskName -Confirm:$false
         Remove-Item (Join-Path ([IO.Path]::GetTempPath()) $t.TaskName) -Recurse -Force -ErrorAction SilentlyContinue
       }
     }
-    Step 'the folder of the visit' { if (Test-Path $root) { Remove-Item $root -Recurse -Force } }
+    # What another clean-up would need stays until the very end: the state from before, the accounts' numbers, and results that
+    # didn't come home.
+    $keep = @('state-before.txt', 'accounts.txt'); if ($Case -eq 'keep-results') { $keep += 'out'; $script:left += "the results: they couldn't be brought home" }
+    Step 'the folder of the visit' { Get-ChildItem $root -Force | Where-Object { $keep -notcontains $_.Name } | Remove-Item -Recurse -Force }
+    $ours = { $_ -match 'icesuite-|IceSuite Manager Lab|^folder: R:|^running: ' -and $_ -notmatch '^planned: ' }     # what another clean-up could remove
+    if (-not $script:left -and -not @(MachineState | Where-Object { $before -notcontains $_ -and $_ -ne "folder: $root" } | Where-Object $ours)) {
+      Step 'the folder of the visit' { Remove-Item $root -Recurse -Force }
+    }
     $left = $script:left
     # The end is the comparison with the state from before, not the list of what was removed.
     $after = @(MachineState)
     $report = @($left | ForEach-Object { "FAIL could not be removed: $_" })
+    if (Test-Path "$root\state-before.txt") {
+      $after = @($after | Where-Object { $_ -ne "folder: $root" }); $report += "FAIL kept for another clean-up: $root"
+    }
     $report += @($after | Where-Object { $before -notcontains $_ } | ForEach-Object { "FAIL new since before the visit: $_" })
     foreach ($line in @($before | Where-Object { $after -notcontains $_ })) {
       # Windows itself carries these out at a start

@@ -10,29 +10,40 @@ scripts/lab-visit.sh lab-kit.zip ./out
 `lab-kit.zip` is an artifact of this commit's CI run: `gh run download RUN_ID -n lab-kit`. Nothing is built in the guest. It
 holds `lab-probe` (the core with nothing replaced, `tests/lab_probe.cpp`; never shipped) and the made-up installers.
 
-**Needs:** icesuite-lab with `win visit` (its #42) beside this checkout (or named by `ICESUITE_LAB`), and a cold copy of the guest
-in its pool, made by icesuite-lab's session: disk, firmware and TPM state. The script only looks whether there is a file called
-`<guest>*copy*` (`LAB_COPY` names another), logs it, and refuses without it. It can't tell whether the copy is complete. Single parts:
-name them at the end.
+**Needs:**
+- icesuite-lab with `win copy` and the token of `win visit` (its #44) beside this checkout, or named by `ICESUITE_LAB`.
+- A finished cold copy of the guest in `win copy list`, with the firmware variables and the TPM state, which the owner adds.
+  `--disk-only` in front accepts one without them; that is normally enough, unless BitLocker is on. Unfinished copies don't
+  count. The list can't say whether the guest was used since the copy: the coordinating session checks its date.
 
-**If the script is killed,** the guest stays on with the test accounts in it. This does the last visit alone:
+Single parts: name them at the end. The first time, run `normal` alone.
+
+**If the script is killed, or couldn't remove everything,** the guest may stay on with the test accounts in it. This does the
+last visit alone, and can be repeated:
 
 ```bash
-scripts/lab-visit.sh --clean-up ./out-clean-up
+scripts/lab-visit.sh --clean-up ./out
 ```
+
+`./out` is the folder of that visit: its token is in `begin/token`. If the guest isn't kept with that token any more, the
+clean-up waits for a turn like anyone else, up to two hours, because what the visit made may still be in the guest.
 
 ## How it runs
 1. **First visit** (`win visit --keep`): before it changes anything, writes down the guest's state: IceSuite's uninstall entries,
-   the app folders, the planned deletions, the Run and RunOnce keys, our accounts, the profiles, our tasks. Then unpacks the kit to `C:\icesuite-manager-lab` and makes two accounts there.
-2. **Automatic sign-in** is turned on if it was off, because Windows is started several times, and off again at the end.
-3. **The parts**, by `win desktop` (the signed-in account, ordinary rights) and `win ssh` (administrator rights).
-4. **Last visit:** brings the results home, removes both accounts with their profiles and passwords, then the apps and the folder, each
-   step on its own, **compares the
-   guest with the state from before**, and shuts it down. It comes after a failure or Ctrl+C too. Without that first state it
-   removes nothing and says so. Only accounts with our description are deleted.
+   the app folders, the planned deletions, the Run and RunOnce keys, our accounts, the profiles, our tasks, and whether Windows
+   signs in by itself. Then unpacks the kit to `C:\icesuite-manager-lab` and makes two accounts there.
+2. **Automatic sign-in** is turned on if it was off, because Windows is started several times, and off again at the end. After a
+   kill the clean-up does that.
+3. **The parts**, by `win desktop` (the signed-in account, ordinary rights) and `win ssh` (administrator rights). Each step has a
+   time limit.
+4. **Last visit** (with the first one's token): brings the results home, stops a step that still runs, removes both accounts with
+   their profiles and passwords, then the apps and the folder, each step on its own, **compares the guest with the state from
+   before**, and shuts it down. It comes after a failure or Ctrl+C too. Only accounts with our description are deleted. Without
+   that first state it removes nothing and says so. The state stays in the guest until nothing of ours is left, so that a
+   second clean-up can go on.
 
-**The guest may become someone else's.** Before every part, restart and power cut the script checks that it is still kept for us, and
-stops otherwise. Only one `lab-visit.sh` can run at a time. Ctrl+C doesn't interrupt the first or the last visit.
+**The guest may become someone else's.** Before every part, restart and power cut the script checks that it is still kept with
+our token, and stops otherwise. It touches no other guest than `lab-icesuite-lab-win11dev`. Only one `lab-visit.sh` can run at a time. Ctrl+C doesn't interrupt the first or the last visit.
 
 | Part | What it shows | Review's point |
 | --- | --- | --- |
@@ -77,5 +88,5 @@ NOTE: a start of Windows carries those out. The states are `begin/results/state-
 They hold account names and paths: nothing from them goes into the repository.
 
 `out/end/results/results.txt` has a PASS or FAIL for every check and a FINDING where the answer isn't known beforehand.
-`MISSED` means that an install or removal was over before the interruption came. It counts as a failure: run that part again. CI runs `normal` for a standard
+`MISSED` means that an install or removal was over before the interruption came; the power isn't cut then. It counts as a failure: run that part again. CI runs `normal` for a standard
 account on GitHub's runner, and the host script against a made-up lab (`tests/lab-visit/`).

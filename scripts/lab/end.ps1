@@ -2,5 +2,6 @@
 # the state from before it.
 $here = $PSScriptRoot
 powershell -NoProfile -ExecutionPolicy Bypass -File "$here\guest.ps1" -Part collect -Kit "$here\results"
-powershell -NoProfile -ExecutionPolicy Bypass -File "$here\guest.ps1" -Part cleanup -Kit "$here\results"
+$case = if ($LASTEXITCODE) { 'keep-results' } else { 'all' }
+powershell -NoProfile -ExecutionPolicy Bypass -File "$here\guest.ps1" -Part cleanup -Case $case -Kit "$here\results"
 exit $LASTEXITCODE

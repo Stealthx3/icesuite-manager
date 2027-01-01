@@ -149,9 +149,9 @@ SLOW=begin.ps1 start int normal
 until grep -q begin.ps1 "$t/int/calls"; do /usr/bin/sleep 0.1; done
 kill -TERM "$pid"; wait "$pid"; code=$?
 check "a signal during the first visit, which goes on to its end, still cleans up" '[[ $code == 1 ]] && grep -q "begin.ps1 ended" "$t/int/calls" && grep -q end.ps1 "$t/int/calls" && ! grep -q "Part normal" "$t/int/calls"'
-HANG="Part run" start midpart signout
+HANG="Part normal" start midpart normal others
 until_there "$t/midpart/hung"; /usr/bin/sleep 0.5; kill -TERM "$pid"; wait "$pid"; code=$?
-check "a signal in a part ends its steps at once, then cleans up" '[[ $code == 1 ]] && ! kill -0 "$(cat "$t/midpart/hung")" 2>/dev/null && grep -q "end.ps1.*--token" "$t/midpart/calls"'
+check "a signal in a part ends its steps at once, then cleans up" '[[ $code == 1 ]] && ! kill -0 "$(cat "$t/midpart/hung")" 2>/dev/null && grep -q "end.ps1.*--token" "$t/midpart/calls" && ! grep -q "Part others" "$t/midpart/calls"'
 HANG="Part normal" SIGNIN=off start killed normal
 until_there "$t/killed/hung"; kill -KILL "$pid"; wait "$pid" 2>/dev/null; /usr/bin/sleep 2; : > "$t/killed/calls"
 run killed --clean-up "$t/killed/out"

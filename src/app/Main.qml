@@ -20,6 +20,57 @@ ApplicationWindow {
         function onCloseNoticeChanged() { settling.restart() }
     }
 
+    // Where the keyboard was last: also while another window is in front.
+    property Item last: null
+    onActiveFocusItemChanged: if (activeFocusItem) { last = activeFocusItem; Qt.callLater(reveal) }
+    function holds(item: Item): bool {
+        for (let at = last; item && at; at = at.parent) if (at === item) return true
+        return false
+    }
+    function reveal() {
+        for (const view of [messages, list]) {
+            if (!activeFocusItem || !holds(view)) continue
+            const top = activeFocusItem.mapToItem(view.contentItem, 0, 0).y, bottom = top + activeFocusItem.height
+            if (bottom > view.contentY + view.height) view.contentY = bottom - view.height
+            if (top < view.contentY) view.contentY = top
+        }
+    }
+    function rowOf(app: string): Item {
+        for (let i = 0; i < rows.count; ++i) if (rows.itemAt(i)?.app === app) return rows.itemAt(i)
+        return null
+    }
+
+    // Enter works like the space bar, as people expect on Windows. A key that is held down never presses anything.
+    component PushButton: Button {
+        Keys.onPressed: event => {
+            const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+            if (!enter && event.key !== Qt.Key_Space) { event.accepted = false; return }
+            event.accepted = enter || event.isAutoRepeat
+            if (enter && !event.isAutoRepeat) click()
+        }
+    }
+    // For one app. When it goes, the keyboard stays at that app.
+    component AppButton: PushButton {
+        required property Item home
+        required property string appName
+        Accessible.name: qsTr("%1 %2", "button, app").arg(text).arg(appName)
+        onVisibleChanged: if (!visible && focus) home.focus = true
+    }
+    component Notice: Frame {
+        property alias text: words.text
+        visible: text.length > 0
+        Layout.fillWidth: true
+        background: Rectangle { color: "#fff4ce"; border.color: "#c19c00"; radius: 4 }
+        Label {
+            id: words
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            color: "#3b2f00"
+            onTextChanged: if (text.length > 0) Accessible.announce(text)
+        }
+    }
+
     header: ToolBar {
         RowLayout {
             anchors.fill: parent
@@ -30,7 +81,10 @@ ApplicationWindow {
                 font.bold: true
                 Layout.fillWidth: true
             }
-            ToolButton {
+            PushButton {
+                id: refresh
+                objectName: "refresh"
+                flat: true
                 text: qsTr("Refresh")
                 enabled: !catalog.busy
                 onClicked: catalog.refresh()
@@ -43,61 +97,81 @@ ApplicationWindow {
         anchors.margins: 12
         spacing: 8
 
-        Frame {
-            objectName: "sourceNotice"
-            visible: catalog.sourceNotice.length > 0
-            Layout.fillWidth: true
-            background: Rectangle { color: "#fff4ce"; border.color: "#c19c00"; radius: 4 }
-            Label { textFormat: Text.PlainText; width: parent.width; text: catalog.sourceNotice; wrapMode: Text.Wrap; color: "#3b2f00" }
-        }
-
-        Frame {
-            objectName: "closeNotice"
-            visible: actions.closeNotice.length > 0
-            Layout.fillWidth: true
-            background: Rectangle { color: "#fff4ce"; border.color: "#c19c00"; radius: 4 }
-            Label { textFormat: Text.PlainText; width: parent.width; text: actions.closeNotice; wrapMode: Text.Wrap; color: "#3b2f00" }
-        }
+        Notice { objectName: "sourceNotice"; text: catalog.sourceNotice }
+        Notice { objectName: "oldNotice"; text: catalog.oldNotice }
+        Notice { objectName: "closeNotice"; text: actions.closeNotice }
 
         // what an app has to say: a question, a refusal or a result
-        ListView {
+        Flickable {
             id: messages
             objectName: "messages"
-            visible: count > 0
+            visible: said.count > 0
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(contentHeight, window.height / 2)
+            contentHeight: saidColumn.height
             clip: true
-            spacing: 6
-            model: actions.messages
             ScrollBar.vertical: ScrollBar {}
-            delegate: Frame {
-                id: message
-                required property var modelData
-                objectName: "message-" + modelData.app
-                width: ListView.view.width
-                background: Rectangle { color: "#eef4fb"; border.color: "#5b8db8"; radius: 4 }
-                ColumnLayout {
-                    anchors.fill: parent
-                    Label { textFormat: Text.PlainText; text: message.modelData.text; wrapMode: Text.Wrap; color: "#102a43"; Layout.fillWidth: true }
-                    Label {
-                        visible: message.modelData.folder.length > 0
-                        textFormat: Text.PlainText
-                        text: qsTr("Old files may still be in: %1").arg(message.modelData.folder)
-                        wrapMode: Text.WrapAnywhere
-                        color: "#102a43"
-                        Layout.fillWidth: true
+            Column {
+                id: saidColumn
+                width: messages.width
+                spacing: 6
+                Repeater {
+                    id: said
+                    model: actions.messages
+                    // It takes the keyboard from its app, or from nowhere. Someone who is elsewhere only hears it.
+                    onItemAdded: (index, item) => {
+                        if (!window.last || window.last === window.contentItem || window.holds(window.rowOf(item.app))) item.forceActiveFocus()
+                        else item.announce()
                     }
-                    Flow {
-                        spacing: 6
-                        Layout.fillWidth: true
-                        Repeater {
-                            model: message.modelData.offers
-                            Button {
-                                required property var modelData
-                                objectName: "choice-" + message.modelData.app + "-" + modelData.choice
-                                text: modelData.label
-                                enabled: !settling.running
-                                onClicked: actions.choose(message.modelData.app, message.modelData.number, modelData.choice)
+                    onItemRemoved: (index, item) => { if (window.holds(item)) (window.rowOf(item.app) ?? refresh).forceActiveFocus() }
+                    delegate: Frame {
+                        id: message
+                        required property string app
+                        required property int number
+                        required property string name
+                        required property string text
+                        required property string folder
+                        required property var offers
+                        function announce() { words.Accessible.announce(text) }
+                        objectName: "message-" + app
+                        width: saidColumn.width
+                        background: Rectangle { color: "#eef4fb"; border.color: "#5b8db8"; border.width: words.activeFocus ? 2 : 1; radius: 4 }
+                        ColumnLayout {
+                            anchors.fill: parent
+                            // The keyboard comes here first, so that it is read before anything is pressed. Tab goes on to the buttons.
+                            Label {
+                                id: words
+                                objectName: "text-" + message.app
+                                focus: true
+                                Accessible.focusable: true
+                                textFormat: Text.PlainText
+                                text: message.text
+                                wrapMode: Text.Wrap
+                                color: "#102a43"
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                visible: message.folder.length > 0
+                                textFormat: Text.PlainText
+                                text: qsTr("Old files may still be in: %1").arg(message.folder)
+                                wrapMode: Text.WrapAnywhere
+                                color: "#102a43"
+                                Layout.fillWidth: true
+                            }
+                            Flow {
+                                spacing: 6
+                                Layout.fillWidth: true
+                                Repeater {
+                                    model: message.offers
+                                    PushButton {
+                                        required property var modelData
+                                        objectName: "choice-" + message.app + "-" + modelData.choice
+                                        text: modelData.label
+                                        Accessible.description: message.name
+                                        enabled: !settling.running
+                                        onClicked: actions.choose(message.app, message.number, modelData.choice)
+                                    }
+                                }
                             }
                         }
                     }
@@ -105,70 +179,98 @@ ApplicationWindow {
             }
         }
 
-        ListView {
+        Flickable {
             id: list
             objectName: "appList"
             Layout.fillWidth: true
             Layout.fillHeight: true
+            contentHeight: rowColumn.height
             clip: true
-            spacing: 6
-            model: catalog
-            delegate: Frame {
-                id: row
-                required property string app
-                required property string action
-                required property bool removable
-                readonly property string busy: actions.revision >= 0 ? actions.busyText(app) : ""
-                readonly property bool downloading: actions.revision >= 0 && actions.isDownloading(app)
-                required property string name
-                required property string summary
-                required property string version
-                required property bool installable
-                required property string note
-                required property string installed
-                width: ListView.view.width
-                ColumnLayout {
-                    anchors.fill: parent
-                    RowLayout {
-                        Label { textFormat: Text.PlainText; text: name; font.bold: true; Layout.fillWidth: true }
-                        Label { textFormat: Text.PlainText; text: version }
-                    }
-                    Label { textFormat: Text.PlainText; text: summary; visible: summary.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                    Label { textFormat: Text.PlainText; text: installed; visible: installed.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                    Label {
-                        textFormat: Text.PlainText
-                        objectName: "note-" + row.app
-                        text: note.length > 0 ? note : (installable ? "" : qsTr("Listed; the feed doesn't yet say how to install it"))
-                        visible: text.length > 0
-                        opacity: 0.7
-                        wrapMode: Text.Wrap
-                        Layout.fillWidth: true
-                    }
-                    RowLayout {
-                        Label {
-                            objectName: "busy-" + row.app
-                            textFormat: Text.PlainText
-                            text: row.busy
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                        }
-                        Button {
-                            objectName: "cancel-" + row.app
-                            visible: row.downloading
-                            text: qsTr("Cancel")
-                            onClicked: actions.cancelDownload(row.app)
-                        }
-                        Button {
-                            objectName: "action-" + row.app
-                            visible: row.action.length > 0 && row.busy.length === 0
-                            text: row.action === "update" ? qsTr("Update") : row.action === "repair" ? qsTr("Repair") : qsTr("Install")
-                            onClicked: row.action === "repair" ? actions.askRepair(row.app) : actions.askInstall(row.app)
-                        }
-                        Button {
-                            objectName: "remove-" + row.app
-                            visible: row.removable && row.busy.length === 0
-                            text: qsTr("Remove")
-                            onClicked: actions.askRemove(row.app)
+            ScrollBar.vertical: ScrollBar {}
+            Column {
+                id: rowColumn
+                width: list.width
+                spacing: 6
+                Repeater {
+                    id: rows
+                    model: catalog
+                    delegate: Frame {
+                        id: row
+                        required property string app
+                        required property string action
+                        required property bool removable
+                        required property string name
+                        required property string summary
+                        required property string version
+                        required property bool installable
+                        required property string note
+                        required property string installed
+                        readonly property string busy: actions.revision >= 0 ? actions.busyText(app) : ""
+                        readonly property bool downloading: actions.revision >= 0 && actions.isDownloading(app)
+                        // what begins, but not every percent
+                        onDownloadingChanged: if (downloading) heading.Accessible.announce(qsTr("Downloading %1").arg(name))
+                        onBusyChanged: if (busy.length > 0 && !actions.isDownloading(app)) heading.Accessible.announce(qsTr("%1: %2", "app, what goes on").arg(name).arg(busy))
+                        width: rowColumn.width
+                        background: Rectangle { color: "transparent"; border.color: heading.activeFocus ? "#5b8db8" : "#bdbdbd"; border.width: heading.activeFocus ? 2 : 1 }
+                        ColumnLayout {
+                            anchors.fill: parent
+                            RowLayout {
+                                Label {
+                                    id: heading
+                                    objectName: "name-" + row.app
+                                    focus: true
+                                    Accessible.focusable: true
+                                    textFormat: Text.PlainText
+                                    text: row.name
+                                    font.bold: true
+                                    Layout.fillWidth: true
+                                }
+                                Label { textFormat: Text.PlainText; text: row.version }
+                            }
+                            Label { textFormat: Text.PlainText; text: row.summary; visible: text.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            Label { textFormat: Text.PlainText; text: row.installed; visible: text.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            Label {
+                                textFormat: Text.PlainText
+                                objectName: "note-" + row.app
+                                text: row.note.length > 0 ? row.note : (row.installable ? "" : qsTr("Listed; the feed doesn't yet say how to install it"))
+                                visible: text.length > 0
+                                opacity: 0.7
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                            RowLayout {
+                                Label {
+                                    objectName: "busy-" + row.app
+                                    textFormat: Text.PlainText
+                                    text: row.busy
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                }
+                                AppButton {
+                                    objectName: "cancel-" + row.app
+                                    home: heading
+                                    appName: row.name
+                                    visible: row.downloading
+                                    text: qsTr("Cancel")
+                                    onClicked: actions.cancelDownload(row.app)
+                                }
+                                AppButton {
+                                    objectName: "action-" + row.app
+                                    home: heading
+                                    appName: row.name
+                                    visible: row.action.length > 0 && row.busy.length === 0
+                                    text: row.action === "update" ? qsTr("Update") : row.action === "repair" ? qsTr("Repair") : qsTr("Install")
+                                    onClicked: row.action === "repair" ? actions.askRepair(row.app) : actions.askInstall(row.app)
+                                }
+                                AppButton {
+                                    objectName: "remove-" + row.app
+                                    home: heading
+                                    appName: row.name
+                                    visible: row.removable && row.busy.length === 0
+                                    text: qsTr("Remove")
+                                    onClicked: actions.askRemove(row.app)
+                                }
+                            }
                         }
                     }
                 }
@@ -179,6 +281,7 @@ ApplicationWindow {
             textFormat: Text.PlainText
             objectName: "status"
             text: catalog.status
+            onTextChanged: Accessible.announce(text)
             wrapMode: Text.Wrap
             Layout.fillWidth: true
             opacity: 0.8

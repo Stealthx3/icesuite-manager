@@ -207,7 +207,7 @@ Message about(const Unresolved &u, const QString &name)
     return say(tr("An earlier install or removal of %1 couldn't be checked. Restart your PC, then open IceSuite Manager again.").arg(name));
 }
 
-Message askToInstall(Install what, const QString &name, const QString &version, const QString &installed, bool)
+Message askToInstall(Install what, const QString &name, const QString &version, const QString &installed, bool isSigned)
 {
     QString text;
     const bool repair = what == Install::Repair || what == Install::RepairToRemove;
@@ -219,8 +219,7 @@ Message askToInstall(Install what, const QString &name, const QString &version, 
     }
     if (repair && !installed.isEmpty() && installed != version)
         text += u'\n' + tr("The channel no longer has version %1, so version %2 is installed.").arg(installed, version);
-    // until the lists are signed (docs/design/FEED-SIGNING.md)
-    text += u'\n' + tr("The app isn't signed yet: IceSuite Manager can check that the file is the one the channel lists, but not who made it.");
+    if (!isSigned) text += u'\n' + tr("The app isn't signed yet: IceSuite Manager can check that the file is the one the channel lists, but not who made it.");
     text += u'\n' + tr("Windows should not ask you for permission during this install. If it does, choose No.");
     return {text, {}, {{Choice::Start, what == Install::Update ? tr("Update") : what == Install::New ? tr("Install") : tr("Repair")}, {Choice::Dismiss, tr("Cancel")}}};
 }
@@ -233,6 +232,7 @@ Message askToRemove(const QString &name, const QString &installed)
 }
 Message stillThere(const QString &name) { return say(tr("An earlier install or removal of %1 is still running. IceSuite Manager waits for it and never stops it.").arg(name)); }
 Message notCheckedYet(const QString &name) { return say(tr("An earlier install or removal of %1 is still being checked. Nothing was started. Try again in a moment.").arg(name), {Choice::TryAgain}); }
+Message notLookedAt(const QString &name) { return say(tr("An earlier install or removal of %1 couldn't be checked, because another one was going on. Close IceSuite Manager and open it again.").arg(name)); }
 Message cantForget(const QString &name, const Refused &no)
 {
     switch (no.why) {

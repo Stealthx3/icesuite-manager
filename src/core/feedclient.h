@@ -38,7 +38,7 @@ signals:
     void indexLoaded();
     void feedLoaded(const QString &app);
     void finished();                         // everything this refresh asked for has arrived (or failed)
-    void failed(const QString &message);     // the index itself couldn't be used
+    void failed(const QString &message);     // the index itself couldn't be used; an earlier one stays (isOld())
 
 private:
     using Done = std::function<void(QNetworkReply *, const QByteArray &body)>;
@@ -46,6 +46,7 @@ private:
     void onIndex(QNetworkReply *reply, const QByteArray &body);
     void onFeed(const IndexEntry &entry, QNetworkReply *reply, const QByteArray &body);
     void doneOne();
+    void fail(const QString &message);
 
     QNetworkAccessManager *m_nam;
     Channel m_channel;

@@ -299,11 +299,12 @@ Recovery recover(System &system, const RecoveryNews &news)
     bool allNamed = true;                                  // false: a record speaks for one we can't tell
     std::vector<std::pair<QString, std::unique_ptr<Hold>>> damaged;
     std::vector<Unresolved> stuck;
+    QStringList skipped;
     for (const QString &app : system.recordedApps()) {
         auto lock = system.lockApp(app);
         // Another manager is at it. Its record isn't even opened, because that could keep it from being replaced. So nobody knows
         // which folder is its own, and no leftovers are deleted this time.
-        if (!lock) { allNamed = false; continue; }
+        if (!lock) { allNamed = false; skipped << app; continue; }
         const StoredRecord stored = system.readRecord(app);
         const auto record = stored.state == StoredRecord::Read ? Record::fromBytes(stored.bytes) : std::nullopt;
         if (record && !record->folder.isEmpty()) owned << record->folder;
@@ -372,6 +373,12 @@ Recovery recover(System &system, const RecoveryNews &news)
         lock.reset();
         if (quiet) settle({Result::CantCheck, app, {}, std::nullopt});
         else giveUp(app, Unresolved::MayStillRun);
+    }
+
+    if (news.looked) {
+        QStringList waitedFor;
+        for (const Pending &p : pending) waitedFor << p.app;
+        news.looked(skipped, waitedFor);
     }
 
     for (qint64 waited = 0; !pending.empty() && !system.stopped(); waited += kLookEveryMs) {

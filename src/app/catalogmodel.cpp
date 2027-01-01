@@ -17,9 +17,15 @@ QString machineArch()
 CatalogModel::CatalogModel(FeedClient *client, QObject *parent) : QAbstractListModel(parent), m_client(client)
 {
     connect(client, &FeedClient::indexLoaded, this, [this] {
-        beginResetModel();
-        for (const IndexEntry &e : m_client->index().apps) readInstalled(e.app);
-        endResetModel();
+        QStringList rows;
+        for (const IndexEntry &e : m_client->index().apps) rows << e.app;
+        const bool same = rows == m_rows;              // then the rows stay, and the keyboard in them
+        if (!same) beginResetModel();
+        m_rows = rows;
+        m_installed.clear();
+        for (const QString &app : rows) readInstalled(app);
+        if (same) allChanged();
+        else endResetModel();
         emit statusChanged();
     });
     connect(client, &FeedClient::feedLoaded, this, [this](const QString &app) {
@@ -29,6 +35,7 @@ CatalogModel::CatalogModel(FeedClient *client, QObject *parent) : QAbstractListM
     });
     connect(client, &FeedClient::finished, this, [this] {
         emit busyChanged();
+        allChanged();            // one whose feed didn't come isn't loading any more
         if (m_failed) return;    // keep the reason on screen
         const int n = int(m_client->index().apps.size());
         setStatus(m_client->problems().isEmpty() ? tr("%n app(s) on the channel", nullptr, n)
@@ -39,6 +46,11 @@ CatalogModel::CatalogModel(FeedClient *client, QObject *parent) : QAbstractListM
         emit busyChanged();
         setStatus(message);
     });
+}
+
+void CatalogModel::allChanged()
+{
+    if (!m_rows.isEmpty()) emit dataChanged(index(0), index(int(m_rows.size()) - 1));
 }
 
 void CatalogModel::readInstalled(const QString &app)
@@ -139,13 +151,17 @@ QString CatalogModel::sourceNotice() const
         .arg(c.name, c.root.isLocalFile() ? tr("a folder on this PC") : c.root.toDisplayString());
 }
 
+QString CatalogModel::oldNotice() const
+{
+    return m_client->isOld() ? tr("The channel's list couldn't be loaded. This is the one from before, and may be out of date. Removing apps works without it.") : QString();
+}
+
 void CatalogModel::refresh()
 {
     m_failed = false;
-    beginResetModel();
-    m_installed.clear();
-    m_client->refresh();
-    endResetModel();
+    m_client->refresh();                     // the rows stay until a new list is there
+    for (const QString &app : std::as_const(m_rows)) readInstalled(app);
+    allChanged();
     emit busyChanged();
     setStatus(tr("Loading the channel's apps…"));
 }
@@ -187,7 +203,7 @@ QVariant CatalogModel::data(const QModelIndex &index, int role) const
     }
     case InstalledRole: return installedText(e.app, rel >= 0 ? feed->releases[rel].version : QString());
     case NoteRole:
-        if (!feed) return tr("Loading…");
+        if (!feed) return m_client->isBusy() ? tr("Loading…") : tr("Its details couldn't be loaded");
         if (rel < 0) return tr("No release this manager can install on this machine");
         return QString();      // not {}: the window would keep the text from before
     }

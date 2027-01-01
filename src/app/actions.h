@@ -6,8 +6,10 @@
 #include "messages.h"
 #include "work.h"
 
+#include <QAbstractListModel>
 #include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QVariant>
 
 class QThread;
@@ -21,11 +23,28 @@ struct Offers {
     std::function<Listing(const QString &app)> listing;           // why there may be nothing to request
 };
 
+// The messages, the newest first. Only the one that changes is rebuilt, so that the keyboard stays where it is in the others.
+class MessageList : public QAbstractListModel
+{
+    Q_OBJECT
+public:
+    enum Role { AppRole = Qt::UserRole + 1, NumberRole, NameRole, TextRole, FolderRole, OffersRole };
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    void put(const QString &app, int number, const QString &name, const Message &message);       // instead of the app's last one
+    void take(const QString &app);
+
+private:
+    struct Row { QString app; int number; QString name; Message message; };
+    QList<Row> m_rows;
+};
+
 class Actions : public QObject
 {
     Q_OBJECT
-    // One entry for each app that has something to say: app, number, name, text, folder, offers (choice, label).
-    Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
+    Q_PROPERTY(QAbstractItemModel *messages READ messages CONSTANT)      // one for each app that has something to say
     Q_PROPERTY(int revision READ revision NOTIFY progressChanged)        // goes up whenever busyText() may have changed
     Q_PROPERTY(QString closeNotice READ closeNotice NOTIFY closeNoticeChanged)
 public:
@@ -42,8 +61,8 @@ public:
 
     void recover();                                                      // at the start, once the catalog's names are known; only once
 
-    QVariantList messages() const;
-    int messageCount() const { return int(m_order.size()); }
+    QAbstractItemModel *messages() { return &m_messages; }
+    int messageCount() const { return m_messages.rowCount(); }
     int revision() const { return m_revision; }
     Q_INVOKABLE QString busyText(const QString &app) const;              // empty: nothing goes on
     Q_INVOKABLE bool isDownloading(const QString &app) const;
@@ -53,7 +72,7 @@ public:
     int number(const QString &app) const { return m_apps.value(app).number; }
 
 signals:
-    void messagesChanged();
+    void messagesChanged();                                              // after the list itself
     void progressChanged();
     void closeNoticeChanged();
     void installedChanged(const QString &app);                           // look again what is installed
@@ -96,9 +115,11 @@ private:
     Work &m_work;
     Offers m_offers;
     QHash<QString, App> m_apps;
-    QList<QString> m_order;                                              // of the messages: the newest first
+    MessageList m_messages;
+    // What recovery has said about old records. Before m_looked, nothing is known about any.
+    QSet<QString> m_waitedFor, m_stillRunning, m_skipped;
     QList<QThread *> m_threads;
     QString m_closeNotice, m_closeNoticeApp, m_cantTell;
-    bool m_cantTellRemoving = false, m_closing = false, m_recovering = false, m_recovered = false;
+    bool m_cantTellRemoving = false, m_closing = false, m_recovering = false, m_looked = false;
     int m_revision = 0, m_number = 0;
 };

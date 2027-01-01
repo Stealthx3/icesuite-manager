@@ -32,7 +32,7 @@ public:
     QString status() const { return m_status; }
     QString channel() const { return m_client->channel().name; }
     QString sourceNotice() const;
-    QString oldNotice() const { return {}; }
+    QString oldNotice() const;
 
     Q_INVOKABLE void refresh();
     icesuite::Inventory installed(const QString &app) const { return m_installed.value(app); }
@@ -48,11 +48,13 @@ signals:
 
 private:
     void setStatus(const QString &s);
+    void allChanged();
     void readInstalled(const QString &app);
     QString actionFor(const QString &app) const;
     QString installedText(const QString &app, const QString &offeredVersion) const;
     icesuite::FeedClient *m_client;
     QString m_status;
     bool m_failed = false;
+    QStringList m_rows;                                // the apps' ids, as the window has them
     QHash<QString, icesuite::Inventory> m_installed;   // read again with every refresh
 };

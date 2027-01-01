@@ -26,20 +26,27 @@ FeedClient::FeedClient(QNetworkAccessManager *nam, const Channel &channel, QObje
 void FeedClient::setChannelRoot(const QUrl &root)
 {
     overrideRoot(m_channel, root);
+    m_index = {};                            // another source's list, checked against that source
+    m_feeds.clear();
+    m_old = false;
+}
+
+void FeedClient::fail(const QString &message)
+{
+    m_old = !m_index.apps.isEmpty();
+    emit failed(message);
 }
 
 void FeedClient::refresh()
 {
-    ++m_generation;
-    m_index = {};
-    m_feeds.clear();
+    ++m_generation;                          // the last list stays until a new one is there
     m_problems.clear();
     m_pending = 0;
     if (m_channel.root.isEmpty()) {          // a source that was refused: say so, and load nothing
         const quint64 gen = m_generation;
         QMetaObject::invokeMethod(this, [this, gen] {
             if (gen != m_generation) return;
-            emit failed(tr("The channel's source can't be used: it must be an https address"));
+            fail(tr("The channel's source can't be used: it must be an https address"));
             emit finished();
         }, Qt::QueuedConnection);
         return;
@@ -80,13 +87,13 @@ void FeedClient::get(const QUrl &url, Done done)
             m_problems << tr("%1 was redirected off the channel's site, to %2")
                               .arg(shown(reply->request().url()), shown(reply->url()));
             if (isIndex)
-                emit failed(tr("The channel's app list was redirected off its site"));
+                fail(tr("The channel's app list was redirected off its site"));
             doneOne();
             return;
         }
         if (body->size() > kMaxDocumentBytes) {
             const QString what = tr("%1 is larger than any app list or feed should be").arg(shown(reply->request().url()));
-            if (isIndex) emit failed(what); else m_problems << what;
+            if (isIndex) fail(what); else m_problems << what;
         } else {
             done(reply, *body);
         }
@@ -102,20 +109,22 @@ void FeedClient::doneOne()
 void FeedClient::onIndex(QNetworkReply *reply, const QByteArray &body)
 {
     if (reply->error() != QNetworkReply::NoError) {
-        emit failed(tr("Couldn't load the channel's app list: %1").arg(problemOf(reply)));
+        fail(tr("Couldn't load the channel's app list: %1").arg(problemOf(reply)));
         return;
     }
     const auto parsed = parseChannelIndex(body, reply->url(), m_channel.root);
     m_problems << parsed.warnings;
     if (!parsed.ok()) {
-        emit failed(tr("The channel's app list can't be used: %1").arg(parsed.errors.join(u"; ")));
+        fail(tr("The channel's app list can't be used: %1").arg(parsed.errors.join(u"; ")));
         return;
     }
     if (parsed.value.channel != m_channel.name) {
-        emit failed(tr("The app list is for the %1 channel, not %2").arg(parsed.value.channel, m_channel.name));
+        fail(tr("The app list is for the %1 channel, not %2").arg(parsed.value.channel, m_channel.name));
         return;
     }
     m_index = parsed.value;
+    m_feeds.clear();
+    m_old = false;
     emit indexLoaded();
     for (const IndexEntry &e : m_index.apps)
         get(e.feed, [this, e](QNetworkReply *r, const QByteArray &body) { onFeed(e, r, body); });

@@ -35,7 +35,8 @@ This file tracks it as checkboxes. Dates are forecasts; work starts when its dep
 - [x] Inventory: reads installed apps and versions from Windows' uninstall entries (this user and all users, both lists), by
       a key built from the app's own id; unreadable is never reported as not installed
 - [x] Uninstall, the core: checks, the run, the result from what is left, recovery, deletions planned for the restart
-- [ ] Install, update and uninstall flows in the window; refuses to update a running app
+- [x] Install, update, repair and uninstall flows in the window, for one user; refuses to update a running app
+- [ ] The sign-out notice: Windows is asked to hold a sign-out or shutdown while an app is being installed or removed
 - [ ] Gate: the pipeline's sample Qt and Compose apps install, update and uninstall, per user and per machine, in the
       Windows guest; a wrong checksum and a wrong publisher are both refused. Evidence in `docs/gates/P1.md`
       **Owner, 31 Dec (row 2m): yes.** The samples are unsigned, so the half for all users shows the refusal for now

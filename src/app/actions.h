@@ -1,0 +1,93 @@
+#pragma once
+// Installing, updating, repairing and removing, as the window offers them: what goes on for each app, what it says and what the
+// person may answer. One thing at a time for an app, any number of apps side by side. Everything that waits runs on a thread of
+// its own; this object and its signals belong to the window's.
+
+#include "messages.h"
+#include "work.h"
+
+#include <QHash>
+#include <QObject>
+#include <QVariant>
+
+class QThread;
+
+// What the channel offers, and what is there now. The window's catalog answers.
+struct Offers {
+    // `version`: that one if the channel still has it, otherwise the newest. Empty: the newest. Nothing: none can be installed here.
+    std::function<std::optional<icesuite::InstallRequest>(const QString &app, const QString &version)> request;
+    std::function<QString(const QString &app)> name;              // its name; the id when nothing is known about it
+    std::function<icesuite::Inventory(const QString &app)> installed;
+};
+
+class Actions : public QObject
+{
+    Q_OBJECT
+    // One entry for each app that has something to say: app, name, text, folder, offers (choice, label).
+    Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
+    Q_PROPERTY(int revision READ revision NOTIFY progressChanged)        // goes up whenever busyText() may have changed
+    Q_PROPERTY(QString closeNotice READ closeNotice NOTIFY closeNoticeChanged)
+public:
+    Actions(Work &work, Offers offers, QObject *parent = nullptr);
+    ~Actions() override;              // waits for what runs; installers go on by themselves
+
+    Q_INVOKABLE void askInstall(const QString &app);                     // install or update
+    Q_INVOKABLE void askRepair(const QString &app);
+    Q_INVOKABLE void askRemove(const QString &app);
+    Q_INVOKABLE void choose(const QString &app, int choice);             // one of the message's offers, and nothing else
+    Q_INVOKABLE void cancelDownload(const QString &app);
+    Q_INVOKABLE bool mayClose();                                         // asked once by the closing window; true: it is closing now
+
+    void recover();                                                      // at the start, once the catalog's names are known
+
+    QVariantList messages() const;
+    int revision() const { return m_revision; }
+    Q_INVOKABLE QString busyText(const QString &app) const;              // empty: nothing goes on
+    Q_INVOKABLE bool isDownloading(const QString &app) const;
+    QString closeNotice() const { return m_closeNotice; }
+    Message message(const QString &app) const { return m_apps.value(app).message; }
+
+signals:
+    void messagesChanged();
+    void progressChanged();
+    void closeNoticeChanged();
+    void installedChanged(const QString &app);                           // look again what is installed
+
+private:
+    enum class Doing { Nothing, Downloading, Installing, Removing, Forgetting };
+    struct App {
+        Doing doing = Doing::Nothing;
+        bool stillRunning = false;
+        int percent = 0;
+        Message message;
+        // The try that the message is about, with the person's answers so far. They end with it.
+        bool removing = false;
+        icesuite::InstallRequest install;
+        bool saysClosed = false;
+        bool repairToRemove = false;
+        // What stays known about the app while the window is open:
+        bool removalWaits = false;
+        int failedRemovals = 0;
+        QString version;                                                 // the last one known to be there
+    };
+    void ask(const QString &app, Install what);
+    void startInstall(const QString &app);
+    void startRemoval(const QString &app);
+    void forget(const QString &app);
+    void ended(const QString &app, const Work::Done &done);
+    void came(const QString &app, const icesuite::Outcome &outcome);
+    void say(const QString &app, const Message &message);
+    void set(const QString &app, Doing doing);
+    Situation situation(const QString &app) const;
+    void onWorker(std::function<void()> job);
+    void post(std::function<void()> onWindow);
+
+    Work &m_work;
+    Offers m_offers;
+    QHash<QString, App> m_apps;
+    QList<QString> m_order;                                              // of the messages: the newest first
+    QList<QThread *> m_threads;
+    QString m_closeNotice, m_cantTell;
+    bool m_cantTellRemoving = false, m_closing = false;
+    int m_revision = 0;
+};

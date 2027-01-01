@@ -44,6 +44,63 @@ void CatalogModel::readInstalled(const QString &app)
     m_installed.insert(app, findInstalled(app));
 }
 
+void CatalogModel::lookAgain(const QString &app)
+{
+    const auto &apps = m_client->index().apps;
+    for (int i = 0; i < apps.size(); ++i) {
+        if (apps[i].app != app) continue;
+        readInstalled(app);
+        emit dataChanged(index(i), index(i));
+    }
+}
+
+QString CatalogModel::nameOf(const QString &app) const
+{
+    if (const auto it = m_client->feeds().constFind(app); it != m_client->feeds().cend() && !it->name.isEmpty()) return it->name;
+    for (const IndexEntry &e : m_client->index().apps)
+        if (e.app == app && !e.name.isEmpty()) return e.name;
+    return app;
+}
+
+std::optional<InstallRequest> CatalogModel::requestFor(const QString &app, const QString &version) const
+{
+    const auto it = m_client->feeds().constFind(app);
+    if (it == m_client->feeds().cend()) return std::nullopt;
+    const QString arch = machineArch(), manager = QStringLiteral(ICESUITE_MANAGER_VERSION);
+    AppFeed same = *it;                          // the same choice, among the releases with that version
+    same.releases.removeIf([&](const Release &r) { return r.version != version; });
+    for (const AppFeed &feed : {same, *it}) {
+        const qsizetype at = selectRelease(feed, manager, arch);
+        const Installer *installer = at >= 0 ? selectInstaller(feed.releases[at], arch) : nullptr;
+        if (!installer || !installArguments(*installer, Scope::User)) continue;
+        InstallRequest r;
+        r.app = app;
+        r.name = it->name;
+        r.installer = *installer;
+        r.release = feed.releases[at];
+        r.channel = m_client->channel();
+        return r;
+    }
+    return std::nullopt;
+}
+
+QString CatalogModel::actionFor(const QString &app) const
+{
+    const auto offered = requestFor(app, {});
+    const Inventory now = installed(app);
+    if (!offered || !now.isKnown()) return {};
+    if (now.entries.isEmpty()) return QStringLiteral("install");
+    for (const InstalledApp &a : now.entries)
+        if (a.scope == Scope::Machine) return {};            // not ours to change
+    switch (compareInstalled(now.entries.first().version, offered->release.version)) {
+    case InstalledState::UpdateAvailable: return QStringLiteral("update");
+    case InstalledState::Current:
+    case InstalledState::UnknownVersion: return QStringLiteral("repair");
+    case InstalledState::NewerThanOffered: break;
+    }
+    return {};
+}
+
 QString CatalogModel::installedText(const QString &app, const QString &offeredVersion) const
 {
     const Inventory inv = installed(app);
@@ -112,6 +169,11 @@ QVariant CatalogModel::data(const QModelIndex &index, int role) const
         const Installer *in = selectInstaller(feed->releases[rel], machineArch());
         return in && in->isInstallable();
     }
+    case ActionRole: return actionFor(e.app);
+    case RemovableRole: {
+        const Inventory now = installed(e.app);
+        return now.isKnown() && now.entries.size() == 1 && now.entries.first().scope == Scope::User;
+    }
     case InstalledRole: return installedText(e.app, rel >= 0 ? feed->releases[rel].version : QString());
     case NoteRole:
         if (!feed) return tr("Loading…");
@@ -124,5 +186,6 @@ QVariant CatalogModel::data(const QModelIndex &index, int role) const
 QHash<int, QByteArray> CatalogModel::roleNames() const
 {
     return {{AppRole, "app"}, {NameRole, "name"}, {SummaryRole, "summary"}, {VersionRole, "version"},
-            {InstallableRole, "installable"}, {NoteRole, "note"}, {InstalledRole, "installed"}};
+            {InstallableRole, "installable"}, {NoteRole, "note"}, {InstalledRole, "installed"},
+            {ActionRole, "action"}, {RemovableRole, "removable"}};
 }

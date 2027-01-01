@@ -1,6 +1,7 @@
-// The IceSuite manager. P0: lists the channel's Windows apps in a plain QML style. The IceSuite look comes from
+// The IceSuite manager. Lists the channel's Windows apps, installs, updates and removes them, in a plain QML style. The IceSuite look comes from
 // IceTheme's QML receiver once it is released (plan, Risks).
 
+#include "actions.h"
 #include "catalogmodel.h"
 #include "feedclient.h"
 
@@ -9,11 +10,13 @@
 #include <QTimer>
 
 #include <memory>
+#include <utility>
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QStandardPaths>
 
 int main(int argc, char *argv[])
 {
@@ -41,7 +44,17 @@ int main(int argc, char *argv[])
     if (cli.isSet(channel)) client.setChannelRoot(icesuite::sourceFromText(cli.value(channel)));
     CatalogModel catalog(&client);
 
+    // Nothing here or below may outlive the next three: Actions waits for its workers at the end.
+    const QString dataFolder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    icesuite::System system(dataFolder);
+    RealWork work(system, &nam, dataFolder);
+    Actions actions(work, {[&catalog](const QString &app, const QString &version) { return catalog.requestFor(app, version); },
+                           [&catalog](const QString &app) { return catalog.nameOf(app); },
+                           [&catalog](const QString &app) { return catalog.installed(app); }});
+    QObject::connect(&actions, &Actions::installedChanged, &catalog, &CatalogModel::lookAgain);
+
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("actions"), &actions);
     engine.rootContext()->setContextProperty(QStringLiteral("catalog"), &catalog);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
                      Qt::QueuedConnection);
@@ -79,6 +92,12 @@ int main(int argc, char *argv[])
         QObject::connect(&client, &icesuite::FeedClient::failed, &app,
                          [write](const QString &m) { write("failed: " + m.toUtf8() + '\n', 2); });
         QTimer::singleShot(60000, &app, [write] { write("timeout\n", 3); });
+    }
+    else {
+        // what an earlier run left unfinished, once the apps' names are known, or can't be
+        const auto recoverOnce = [&actions, done = std::make_shared<bool>(false)] { if (!std::exchange(*done, true)) actions.recover(); };
+        QObject::connect(&client, &icesuite::FeedClient::finished, &actions, recoverOnce);
+        QObject::connect(&client, &icesuite::FeedClient::failed, &actions, recoverOnce);
     }
     catalog.refresh();
     return app.exec();

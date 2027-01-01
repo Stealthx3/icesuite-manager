@@ -1,7 +1,7 @@
 # Design: uninstalling one app
 
 Status: **agreed by the coordinating session on 31 Dec 2026** (the owner may overrule), after two security reads. The
-core is built in `src/core/removal.*`; nothing in the window calls it yet. It builds on [RUNNER.md](RUNNER.md). **(measure)** marks what isn't known yet: a CI test must show it before the code
+core is built in `src/core/removal.*`; the window calls it through `src/app/actions.*`. It builds on [RUNNER.md](RUNNER.md). **(measure)** marks what isn't known yet: a CI test must show it before the code
 relies on it.
 
 ## 1. What it does
@@ -55,7 +55,7 @@ uninstaller verified: it runs with the person's own rights, so it can do nothing
 5. Close our handles on `.exe` and `.dat`, let it go, and **untie it from the job at once**. From then on, closing or
    crashing the manager doesn't stop it. If untying fails, the job stays open and the window refuses to close until it is over
    (`System::mayClose()`, asked before `stopWaiting()`).
-6. In the window's PR: while this runs, ask Windows to hold a sign-out or shutdown, with "Removing *App*", set from
+6. Not built yet: while this runs, ask Windows to hold a sign-out or shutdown, with "Removing *App*", set from
    the window's own thread. The person can override that, so section 5 must cope with a stop at any point.
 
 **Over** means all three are gone: the process we started, anything running from that exact uninstaller file, and
@@ -196,5 +196,5 @@ built installer; the coordinating session has passed it on.
 password) and whether the manager still sees it; sign-out and power cut in the middle.
 
 ## 10. Order
-1. Core: `prepareRemoval()`, `runRemoval()`, the record's kind, `recover()`; nothing calls it.
-2. After the review, the window in its own PR: install, update, remove, repair, and the sign-out notice.
+1. Core: `prepareRemoval()`, `runRemoval()`, the record's kind, `recover()`. Done.
+2. The window: install, update, remove and repair. Done. The sign-out notice follows in its own PR.

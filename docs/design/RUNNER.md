@@ -1,7 +1,7 @@
 # Design: the installer runner
 
 Status: **agreed by the coordinating session on 31 Dec 2026** (the owner may overrule). Steps 1 to 5 and 7 to 9 are built in
-`src/core/runner.*`, over the thin Windows layer in `src/core/system.*`; nothing in the window calls them yet. The part for
+`src/core/runner.*`, over the thin Windows layer in `src/core/system.*`; the window calls them through `src/app/actions.*`. The part for
 all users is in [ELEVATED-INSTALL.md](ELEVATED-INSTALL.md).
 
 ## Measured first

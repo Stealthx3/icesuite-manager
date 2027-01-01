@@ -32,6 +32,8 @@ public:
 
     // The one place that knows how old the list is, by this PC's clock. Old: the last refresh failed, or nobody made one for an hour.
     bool isOld() const;
+    // Since it arrived: by the PC's clock or by one that nobody can set, whichever says more. For a list that is there.
+    qint64 ageInSeconds() const;
     bool couldNotRefresh() const { return m_old; }         // the last refresh failed: what is here came with an earlier one
 
     QDateTime loadedAt() const { return m_loadedAt; }      // when the list arrived, by this PC's clock
@@ -66,6 +68,7 @@ private:
     int m_pending = 0;
     bool m_old = false;
     QDateTime m_loadedAt;
+    qint64 m_loadedAtSteady = 0;
     std::function<qint64()> m_steady;
     std::function<QDateTime()> m_clock = [] { return QDateTime::currentDateTime(); };
     quint64 m_generation = 0;                // replies from an older refresh are ignored

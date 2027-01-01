@@ -56,6 +56,8 @@ void CatalogModel::updateRows()
         if (!rows.contains(e.app)) rows << e.app;
     for (const QString &app : installedForUser())
         if (!rows.contains(app) && app != thisManager) rows << app;
+    for (const QString &app : std::as_const(m_rows))
+        if (!rows.contains(app) && m_isBusy(app)) rows << app;             // its uninstaller takes the entry away first, and goes on
     m_installed.clear();
     for (const QString &app : std::as_const(rows)) readInstalled(app);
     for (int i = int(m_rows.size()) - 1; i >= 0; --i) {
@@ -96,9 +98,9 @@ void CatalogModel::readInstalled(const QString &app)
 
 void CatalogModel::lookAgain(const QString &app)
 {
+    readInstalled(app);                      // also without a row: a removal goes by it
     const int i = int(m_rows.indexOf(app));
-    if (i < 0) return;
-    readInstalled(app);                      // its row stays until the next refresh, also when the app is gone
+    if (i < 0) return;                       // its row stays until the next refresh, also when the app is gone
     emit dataChanged(index(i), index(i));
 }
 
@@ -227,7 +229,7 @@ QByteArray CatalogModel::asText() const
     for (const QString &app : m_rows) {
         const Inventory inv = installed(app);
         for (const InstalledApp &a : inv.entries)
-            text += "installed: " + app.toUtf8() + ' ' + a.version.toUtf8() + ' ' + scopeName(a.scope).toUtf8() + '\n';
+            text += "installed: " + app.toUtf8() + ' ' + oneLine(a.version, 100).toUtf8() + ' ' + scopeName(a.scope).toUtf8() + '\n';
         if (!inv.isKnown()) text += "installed: " + app.toUtf8() + " unknown, " + inv.error.toUtf8() + '\n';
     }
     for (const QString &p : m_client->problems()) text += "problem: " + p.toUtf8() + '\n';

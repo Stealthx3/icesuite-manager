@@ -8,6 +8,13 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 
+#ifdef Q_OS_WIN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
+
 namespace icesuite {
 
 DownloadPolicy DownloadPolicy::forChannel(const Channel &channel)
@@ -28,6 +35,25 @@ bool DownloadPolicy::allows(const QUrl &url) const
     if (url.port(443) != 443) return false;
     return allowedHosts.contains(host, Qt::CaseInsensitive);
 }
+
+namespace {
+// Hard links: one file under several names.
+bool hasOtherNames(const QString &path)
+{
+#ifdef Q_OS_WIN
+    HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(path).utf16()), FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool more = GetFileInformationByHandle(h, &info) && info.nNumberOfLinks > 1;
+    CloseHandle(h);
+    return more;
+#else
+    Q_UNUSED(path);
+    return false;
+#endif
+}
+} // namespace
 
 bool isLink(const QString &path)
 {
@@ -72,7 +98,7 @@ void Downloader::start(const QUrl &url, qint64 expectedSize, const QString &dir,
     QDir().mkpath(dir);
     m_final = QDir(dir).filePath(name);
     m_file.setFileName(m_final + partialSuffix());
-    if (isLink(m_file.fileName())) m_file.remove();        // the link, not what it leads to: that isn't ours to write to
+    if (isLink(m_file.fileName()) || hasOtherNames(m_file.fileName())) m_file.remove();        // only this name: what it leads to isn't ours to write to
     m_resumeFrom = m_file.exists() ? m_file.size() : 0;
     if (m_resumeFrom >= expectedSize) { m_file.remove(); m_resumeFrom = 0; }   // stale or oversized: start over
     if (!m_file.open(QIODevice::ReadWrite)) { fail(tr("can't write the download"), false); return; }

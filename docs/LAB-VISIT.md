@@ -74,6 +74,7 @@ With the shipped program itself, as an ordinary user, by a person at the guest's
 - Everything with the keyboard only, and with Narrator.
 - Windows' high-contrast mode: the buttons and messages draw their own background and edge. Can everything be read, and is it
   visible where the keyboard is?
+- A real sleep with the window open, for longer than an hour: about a minute after waking up the list is refreshed by itself.
 - A real sign-out during an install and during a removal: what Windows shows, and whether the manager is ended before the
   installer. Once with "sign out anyway" in the middle, once cancelled, and once with more than 10 seconds of waiting on
   Windows' screen. Then a forced shutdown (`shutdown /s /f`), which doesn't ask the manager.

@@ -137,6 +137,7 @@ ApplicationWindow {
                     Label { textFormat: Text.PlainText; text: installed; visible: installed.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true }
                     Label {
                         textFormat: Text.PlainText
+                        objectName: "note-" + row.app
                         text: note.length > 0 ? note : (installable ? "" : qsTr("Listed; the feed doesn't yet say how to install it"))
                         visible: text.length > 0
                         opacity: 0.7

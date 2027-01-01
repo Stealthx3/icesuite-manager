@@ -9,6 +9,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QFile>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -369,9 +370,10 @@ private slots:
         const auto undo = qScopeGuard([&] { (void)script({QStringLiteral("-Undo")}); });
         const QString trouble = script({QStringLiteral("-Base"), QString::fromLatin1(srv.base()), QStringLiteral("-Program"), QDir::toNativeSeparators(QCoreApplication::applicationFilePath())});
         QVERIFY2(trouble.isEmpty(), qPrintable(trouble));
+        QHash<QByteArray, int> asked;                                   // counted on this thread, which is the server's
         const auto serve = [&](const QByteArray &name) {
             const QByteArray list = readFile(dir.filePath(QString::fromLatin1(name) + QStringLiteral(".crl")));
-            srv.route('/' + name + ".crl", [list](const HttpRequest &r, QTcpSocket *s) { HttpServer::sendBody(r, s, list); });
+            srv.route('/' + name + ".crl", [&asked, name, list](const HttpRequest &r, QTcpSocket *s) { ++asked[name]; HttpServer::sendBody(r, s, list); });
         };
         for (const char *name : {"good", "held", "withdrawn", "stale", "issuer", "below", "user"}) serve(name);
         srv.route("/silent.crl", [](const HttpRequest &, QTcpSocket *) {});              // takes the question and never answers
@@ -400,6 +402,7 @@ private slots:
         };
 #define IS(verdict, allowed, state) { const Verdict v = verdict; QVERIFY2(v.ok == allowed && v.chain == state, qPrintable(QStringLiteral("%1, chain %2: %3").arg(v.ok).arg(int(v.chain)).arg(v.reason))); }
         IS(verdictOn("good"), true, ChainState::Good);
+        QVERIFY(asked["good"] > 0);
         IS(verdictOn("good", Scope::Machine), true, ChainState::Good);
 
         // an answer that Windows holds and that is in date is as good
@@ -413,6 +416,7 @@ private slots:
 
         IS(verdictOn("gone"), false, ChainState::NoAnswer);
         IS(verdictOn("stale"), false, ChainState::NoAnswer);           // an answer that is out of date is none
+        QVERIFY(asked["stale"] > 0);                                  // and it did come
         IS(verdictOn("no-address"), false, ChainState::NoAnswer);      // there is nobody to ask
         IS(verdictOn("silent"), false, ChainState::NoAnswer);
         QVERIFY2(took < 13000, qPrintable(QString::number(took)));
@@ -428,8 +432,19 @@ private slots:
         }
 #endif
 
-        serve("gone");                                                 // how soon "Try again" helps: measured, not promised
-        (void)verdictOn("gone");
+        // "Try again" helps, but not at once: Windows remembers for some seconds that there was no answer, and asks nobody until then
+        serve("gone");
+        QElapsedTimer back;
+        back.start();
+        Verdict again = verdictOn("gone");
+        while (!again.ok && back.elapsed() < 60000) {
+            QCOMPARE(int(again.chain), int(ChainState::NoAnswer));
+            QTest::qWait(2000);
+            again = verdictOn("gone");
+        }
+        qInfo("asked again after %lld ms", back.elapsed());
+        IS(again, true, ChainState::Good);
+        QVERIFY(asked["gone"] > 0);
     }
 
     void nobodyIsAskedAboutAFileThatIsRefusedAnyway()

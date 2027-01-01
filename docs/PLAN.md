@@ -29,8 +29,17 @@ This file tracks it as checkboxes. Dates are forecasts; work starts when its dep
       started by the path its handle reports, nothing beside it (for all users: with the signed helper, later)
 - [x] Runner, for one user: refusals, result from the entry before and after, a record on disk and recovery after a crash
 - [x] Revocation: the chain is built and checked by ourselves; withdrawn and "no answer" are refused, for everyone until feeds are signed
-- [ ] Before any publisher is pinned: a test with a signer that has run out; signed feeds (a proposal; the keys are the owner's), product and version checked
+- [ ] Before any publisher is pinned: the five points below; signed feeds (a proposal; the keys are the owner's), product and version checked
       against the release, and the issuer or key in the pin, because SignPath Foundation signs every project as itself
+- [ ] Before any publisher is pinned, each with a test (review of #24):
+      1. **Clock put back:** then an old list of withdrawn certificates counts as in date. No answer if the PC's clock is earlier than the manager's
+         build or the file's timestamp
+      2. **A signer that has run out,** with a timestamp from before; also one that was withdrawn first and then ran out, because authorities may drop
+         those from their lists
+      3. **One time limit for everything:** the 10 seconds cover only the questions about withdrawal. Issuers aren't fetched at all
+         (`CERT_CHAIN_DISABLE_AIA`, held ones only in both `WinVerifyTrust` calls), and a limit of our own around it
+      4. **What is pinned comes from the chain that was judged** (`judgeChain`), because Windows may choose another path in `signature()`
+      5. **The owner knows what a shared certificate can cost** (`docs/design/REVOCATION.md`)
 - [x] Inventory: reads installed apps and versions from Windows' uninstall entries (this user and all users, both lists), by
       a key built from the app's own id; unreadable is never reported as not installed
 - [x] Uninstall, the core: checks, the run, the result from what is left, recovery, deletions planned for the restart
@@ -43,6 +52,7 @@ This file tracks it as checkboxes. Dates are forecasts; work starts when its dep
       **Owner, 31 Dec (row 2m): yes.** The samples are unsigned, so the half for all users shows the refusal for now
       **Open, not failed:** it waits for a Windows feed on the test channel, and that publish is the owner's
 - [ ] Withdrawing a version, an app or a key: a proposal (`docs/design/WITHDRAWAL.md`); built with signed lists, not before
+- [ ] Before installs for all users are built: a test that only the computer's own authorities count for them, not one that the user added
 - [ ] After the gate: the real install for all users, tested once signed samples or signed feeds exist (owner, row 2m)
 - [ ] Signing of the app list, method agreed by the owner (31 Dec, row 2n): one ECDSA P-256 signature over the whole list,
       checked by Windows itself, one key and a spare for each channel. The owner makes the keys later in their own sitting;

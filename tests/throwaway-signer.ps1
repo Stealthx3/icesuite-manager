@@ -13,9 +13,8 @@ function InStore([string]$name, [string]$verb, $cert) {
     $s.Open("ReadWrite"); $s.$verb($cert); $s.Close()
 }
 if ($Undo) {
-    foreach ($name in "root", "issuer") {
-        if (Test-Path "$Out\$name.cer") { InStore $(if ($name -eq "root") { "Root" } else { "CA" }) Remove (New-Object "$x509.X509Certificate2" "$Out\$name.cer") }
-    }
+    foreach ($file in Get-ChildItem "$Out\*.root.cer") { InStore Root Remove (New-Object "$x509.X509Certificate2" $file.FullName) }
+    if (Test-Path "$Out\issuer.cer") { InStore CA Remove (New-Object "$x509.X509Certificate2" "$Out\issuer.cer") }
     if (Test-Path "$Out\user-root.cer") {
         $key = "$userRoots\$((New-Object "$x509.X509Certificate2" "$Out\user-root.cer").Thumbprint)"
         if (Test-Path $key) { Remove-Item $key -Recurse }
@@ -55,15 +54,21 @@ function Sign([string]$name, $cert) {
 }
 
 $tomorrow = [DateTimeOffset]::UtcNow.AddDays(1)
-$root = NewCert "root" $null $true
-[IO.File]::WriteAllBytes("$Out\root.cer", $root.Export("Cert"))
-InStore Root Add (New-Object "$x509.X509Certificate2" "$Out\root.cer")
+function NewRoot([string]$name) {
+    $root = NewCert "root of $name" $null $true
+    [IO.File]::WriteAllBytes("$Out\$name.root.cer", $root.Export("Cert"))
+    InStore Root Add (New-Object "$x509.X509Certificate2" "$Out\$name.root.cer")
+    return $root
+}
+# An authority for each: Windows uses a list it holds for everyone whom the same authority signed, whatever address they name.
 foreach ($name in "good", "held", "withdrawn", "gone", "silent", "stale", "no-address") {
+    $root = NewRoot $name
     $signer = NewCert $name $root $false $(if ($name -ne "no-address") { "$Base/$name.crl" })
     WriteList "$name.crl" $root $(if ($name -eq "withdrawn") { $signer }) $(if ($name -eq "stale") { [DateTimeOffset]::UtcNow.AddHours(-2) } else { $tomorrow })
     Sign $name $signer
 }
 # the signer is fine, but the one who vouched for it was withdrawn
+$root = NewRoot "issuer"
 $issuer = NewCert "issuer" $root $true "$Base/issuer.crl"
 [IO.File]::WriteAllBytes("$Out\issuer.cer", $issuer.Export("Cert"))
 InStore CA Add (New-Object "$x509.X509Certificate2" "$Out\issuer.cer")

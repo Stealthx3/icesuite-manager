@@ -66,8 +66,7 @@ template <typename Use> void askWindows(HANDLE h, const QString &path, LONG *sta
 
 constexpr DWORD kWaitForAnswersMs = 10 * 1000;       // in total
 
-// `askAgain`: what Windows remembers, also that there was no answer, doesn't count.
-ChainState askAboutChain(const CRYPT_PROVIDER_SGNR &signer, Scope scope, DWORD waitMs, bool askAgain, QString *detail)
+ChainState judgeChain(const CRYPT_PROVIDER_SGNR &signer, Scope scope, QString *detail)
 {
     HCERTSTORE others = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);          // those that came with the file
     for (DWORD i = 1; others && i < signer.csCertChain; ++i)
@@ -79,10 +78,7 @@ ChainState askAboutChain(const CRYPT_PROVIDER_SGNR &signer, Scope scope, DWORD w
     para.cbSize = sizeof(para);
     para.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND;
     para.RequestedUsage.Usage = {1, uses};
-    para.dwUrlRetrievalTimeout = waitMs;
-    FILETIME now{};
-    GetSystemTimeAsFileTime(&now);
-    if (askAgain) para.pftCacheResync = &now;
+    para.dwUrlRetrievalTimeout = kWaitForAnswersMs;
     PCCERT_CHAIN_CONTEXT chain = nullptr;
     // As of now, not as of the signing: a certificate that was withdrawn later is refused, too.
     const BOOL built = CertGetCertificateChain(scope == Scope::Machine ? HCCE_LOCAL_MACHINE : HCCE_CURRENT_USER, signer.pasCertChain[0].pCert, nullptr,
@@ -113,17 +109,6 @@ ChainState askAboutChain(const CRYPT_PROVIDER_SGNR &signer, Scope scope, DWORD w
     constexpr DWORD unanswered = CERT_TRUST_REVOCATION_STATUS_UNKNOWN | CERT_TRUST_IS_OFFLINE_REVOCATION;
     if (trust & ~(unanswered | CERT_TRUST_IS_NOT_TIME_VALID)) return ChainState::Untrusted;
     return answered && !(trust & unanswered) ? ChainState::Good : ChainState::NoAnswer;
-}
-
-// Windows remembers for a while that there was no answer, and then asks nobody. So without one, ask once more past its memory. An
-// answer it holds is taken the first time, so being offline takes none away.
-ChainState judgeChain(const CRYPT_PROVIDER_SGNR &signer, Scope scope, QString *detail)
-{
-    const ULONGLONG start = GetTickCount64();
-    const ChainState first = askAboutChain(signer, scope, kWaitForAnswersMs, false, detail);
-    const ULONGLONG took = GetTickCount64() - start;
-    if (first != ChainState::NoAnswer || took + 1000 > kWaitForAnswersMs) return first;
-    return askAboutChain(signer, scope, DWORD(kWaitForAnswersMs - took), true, detail);
 }
 
 } // namespace

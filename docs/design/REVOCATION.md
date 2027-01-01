@@ -19,8 +19,8 @@ still holds a recent answer. The question is what the manager does when there is
 - **Not asked about:** the certificate of the timestamp. And a test with a signer whose certificate has run out, with a timestamp from
   before, is still missing; it has to come before the first publisher is pinned.
 
-- **"Try again" asks again.** Windows remembers for a while that there was no answer, and then asks nobody. So without an answer the manager
-  asks once more past that memory, within the same 10 seconds.
+- **"Try again" helps after some seconds, not at once.** Windows remembers briefly that there was no answer, and asks nobody until then.
+  Neither `pftCacheResync` nor a chain engine of our own gets past that (both tried on the test runner), so the manager does nothing about it.
 
 ## A certificate we share
 

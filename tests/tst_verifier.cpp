@@ -432,9 +432,18 @@ private slots:
         }
 #endif
 
-        // "Try again" asks again, although Windows remembers for a while that there was no answer
+        // "Try again" helps, but not at once: Windows remembers for some seconds that there was no answer, and asks nobody until then
         serve("gone");
-        IS(verdictOn("gone"), true, ChainState::Good);
+        QElapsedTimer back;
+        back.start();
+        Verdict again = verdictOn("gone");
+        while (!again.ok && back.elapsed() < 60000) {
+            QCOMPARE(int(again.chain), int(ChainState::NoAnswer));
+            QTest::qWait(2000);
+            again = verdictOn("gone");
+        }
+        qInfo("asked again after %lld ms", back.elapsed());
+        IS(again, true, ChainState::Good);
         QVERIFY(asked["gone"] > 0);
     }
 

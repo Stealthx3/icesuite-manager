@@ -66,15 +66,15 @@ run() { # run NAME ARGS...: the script with the made-up guest NAME; its exit cod
 }
 guest() { mkdir -p "$t/$1"; echo 1 > "$t/$1/boot"; : > "$t/$1/calls"; }
 go() { guest "$1"; run "$1" "$t/lab-kit.zip" "$t/$1/out" "${@:2}"; }
-launch() { # launch NAME ARGS...: like run, in the background, as its own session; its number in $pid
-  FAKE="$t/$1" XDG_STATE_HOME="$t/state" ICESUITE_LAB="$t/lab" PATH="$t/bin:$PATH" setsid bash -c 'trap - INT; exec bash scripts/lab-visit.sh "$@"' _ "${@:2}" >> "$t/$1/log" 2>&1 & pid=$!
+launch() { # launch NAME ARGS...: like run, in the background, as its own session; its number in $pid. Bash starts what is in the background with INT ignored
+  FAKE="$t/$1" XDG_STATE_HOME="$t/state" ICESUITE_LAB="$t/lab" PATH="$t/bin:$PATH" setsid env --default-signal=INT bash scripts/lab-visit.sh "${@:2}" >> "$t/$1/log" 2>&1 & pid=$!
 }
 start() { guest "$1"; launch "$1" "$t/lab-kit.zip" "$t/$1/out" "${@:2}"; }
 until_there() { for _ in $(seq 300); do [[ -e $1 ]] && return; /usr/bin/sleep 0.1; done; echo "FAIL never there: $1"; bad=1; }
 {
 go all
 check "all parts pass" '[[ $code == 0 ]]'
-check "first visit keeps the guest" '[[ $(grep "^visit" <<< "$calls" | head -1) == "visit --as IceSuiteManager --keep IceSuiteManager"* ]]'
+check "first visit keeps the guest" '[[ $(grep "^visit" <<< "$calls" | head -1) == "visit --as IceSuiteManager "*"begin --keep IceSuiteManager "* ]]'
 check "the last visit takes it over with the token, and ends it" '[[ $(grep "^visit" <<< "$calls" | tail -1) == *end.ps1*"--token abc123def456"* && ! -e $t/all/kept ]]'
 check "power is cut four times, only on the lab guest" '[[ $(grep -c "^virsh -q -c qemu:///system reset lab-icesuite-lab-win11dev$" <<< "$calls") == 4 && $(grep -c ^virsh <<< "$calls") == 4 ]]'
 check "before each cut: prepared, Windows quiet, flushed" '[[ $(grep -oE "^virsh|Part (quiet|flush)|Part prepare -Case power" <<< "$calls" | tr "\n" ,) == "$(printf "Part prepare -Case power,Part quiet,Part flush,virsh,%.0s" 1 2 3 4)" ]]'

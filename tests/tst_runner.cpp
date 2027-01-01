@@ -1182,7 +1182,11 @@ private slots:
             QVERIFY(real.findProcess(id, start, m_dir.path()) == nullptr); // a program, but not from our folder
             QVERIFY(s.process->wait(200) == InstallerProcess::Wait::StillRunning);
         }
-        QTRY_VERIFY(!real.findProcess(id, start, windows) || real.findProcess(id, start, windows)->wait(0) == InstallerProcess::Wait::Ended);
+        const auto ended = [&] {                                          // looked up once: it may be gone at the next call
+            const auto p = real.findProcess(id, start, windows);
+            return !p || p->wait(0) == InstallerProcess::Wait::Ended;
+        };
+        QTRY_VERIFY(ended());
         QVERIFY(!QFile::exists(out));                                     // it never ran
         auto s = real.startPaused(cmd, args, m_dir.path());
         QVERIFY2(s.process, qPrintable(s.error));

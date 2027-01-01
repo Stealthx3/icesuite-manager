@@ -73,9 +73,9 @@ jobs:
           & "$env:QT_ROOT\bin\windeployqt.exe" --release --no-translations "$kit\lab-probe.exe" | Out-Null
           if ($LASTEXITCODE) { throw "windeployqt failed" }
           Copy-Item "$env:ICESUITE_TEST_INSTALLERS\*.exe" "$kit\installers"
-          # a larger one than the unit tests', so that there is time to cut the power in the middle
+          # larger than the unit tests', so that there is time to cut the power; under the 20,000 files up to which an open app can be told
           $many = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP "more")
-          foreach ($n in 1..40000) { [IO.File]::WriteAllText("$many\$n.txt", "x") }
+          foreach ($n in 1..15000) { [IO.File]::WriteAllText("$many\$n.txt", "x") }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q /DName=many /DVersion=1.0.0 /DApp=icesuite-live-many /DPrivileges=lowest /DOverride=1 /DSleep=0 `
             "/DMany=$many" "/DOut=$kit\installers" "/DApp1=$env:SystemRoot\System32\ping.exe" tests\installers\test-app.iss
           if ($LASTEXITCODE) { throw "iscc failed" }

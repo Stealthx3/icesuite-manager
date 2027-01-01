@@ -320,11 +320,11 @@ private slots:
 
     void theWindowStaysWhileClosingWouldStopOne()
     {
-        Window w;
         std::atomic<bool> go{false};
+        Window w;
         w.work.installs = [&](const InstallRequest &, const std::function<void()> &stillRunning) -> Work::Done {
             stillRunning();
-            while (!go) QThread::msleep(10);
+            while (!go && !w.work.stopped) QThread::msleep(10);
             return outcome(Result::CantCheck);
         };
         w.work.closable = false;
@@ -374,7 +374,7 @@ private slots:
         std::atomic<bool> go{false};
         w.work.recovers = [&](const RecoveryNews &news) {
             news.stillRunning(kApp);
-            while (!go) QThread::msleep(10);
+            while (!go && !w.work.stopped) QThread::msleep(10);
             news.settled(outcome(Result::KeepOrRemove, Record::Kind::Removal));
             news.unresolved({gone, Unresolved::NewerManager});
         };
@@ -513,9 +513,9 @@ private slots:
 
     void anOldRecordBeforeRecoveryIsNoReasonToRestart()
     {
-        Window w;
         std::atomic<bool> go{false};
-        w.work.recovers = [&](const RecoveryNews &news) { while (!go) QThread::msleep(10); news.settled(outcome(Result::Interrupted)); };
+        Window w;
+        w.work.recovers = [&](const RecoveryNews &news) { while (!go && !w.work.stopped) QThread::msleep(10); news.settled(outcome(Result::Interrupted)); };
         w.answers = {no(Refusal::Unfinished)};
         w.actions.askInstall(kApp);
         w.choose(Choice::Start);

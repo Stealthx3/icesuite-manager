@@ -34,6 +34,10 @@ struct Inventory {
     bool isKnown() const { return error.isEmpty(); }
 };
 
+// Text that another program may have written, such as a name or version in Windows' list, as the window may show it: one line, at
+// most `most` characters, without control characters or marks that change the direction.
+QString oneLine(const QString &text, int most);
+
 Inventory findInstalled(const QString &app);
 // Every app of ours that Windows lists for this user, by the key our installers use. No internet and no channel needed.
 QStringList installedForUser();

@@ -61,7 +61,6 @@ public:
     void openFolder(const QString &folder) override;
 
 private:
-    bool mayDelete() const;
     void tidyOnce();
 
     icesuite::System &m_system;

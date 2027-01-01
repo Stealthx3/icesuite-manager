@@ -17,6 +17,26 @@ InstalledState compareInstalled(const QString &installedVersion, const QString &
     return c < 0 ? InstalledState::UpdateAvailable : c > 0 ? InstalledState::NewerThanOffered : InstalledState::Current;
 }
 
+QString oneLine(const QString &text, int most)
+{
+    QString line;
+    for (const QChar c : text) {
+        switch (c.category()) {
+        case QChar::Other_Control:
+        case QChar::Separator_Line:
+        case QChar::Separator_Paragraph: line += u' '; break;
+        case QChar::Other_Format: break;                   // direction marks, and others that nobody sees
+        default: line += c;
+        }
+        if (line.size() > 4 * most) break;                 // the rest can't be shown anyway
+    }
+    line = line.simplified();
+    if (line.size() <= most) return line;
+    line.truncate(most - 1);
+    if (line.back().isHighSurrogate()) line.chop(1);
+    return line + QChar(0x2026);
+}
+
 #ifdef Q_OS_WIN
 
 namespace {

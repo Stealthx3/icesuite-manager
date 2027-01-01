@@ -160,7 +160,7 @@ void Actions::ask(const QString &app, Install what)
     if (!request) { say(app, nothingOffered(m_offers.name(app), m_offers.listing(app))); return; }
     a.install = *request;
     a.install.personWantsRepair = repair;
-    say(app, askToInstall(what, m_offers.name(app), request->release.version, installed, request->release.isSigned, m_offers.oldSince ? m_offers.oldSince() : QString()));
+    say(app, askToInstall(what, m_offers.name(app), request->release.version, installed, request->release.isSigned, m_offers.listAge ? m_offers.listAge() : ListAge{}));
 }
 
 void Actions::askRemove(const QString &app)
@@ -170,6 +170,8 @@ void Actions::askRemove(const QString &app)
     a.removing = true;
     a.saysClosed = false;
     if (const auto no = m_work.refusedAtOnce()) { say(app, about(*no, situation(app))); return; }
+    emit installedChanged(app);                                          // what is there now, not at the last refresh
+    a.asked = m_offers.installed(app);
     say(app, askToRemove(m_offers.name(app), installedVersion(app)));
 }
 
@@ -200,8 +202,8 @@ void Actions::choose(const QString &app, int number, int choice)
         break;
     case Choice::TryAgain:
         if (!a.removing) {
-            // What the channel lists now, which may have been put right since. The yes was for that version only, signed or not as the question said; and what an
-            // earlier run began had none here.
+            // What the channel lists now, which may have been put right since. The yes was for that version only, signed or not as
+            // the question said; and what an earlier run began had none here.
             const bool repair = a.install.personWantsRepair;
             const auto now = m_offers.request(app, repair ? a.install.release.version : QString());
             if (a.install.app.isEmpty() || !now || now->release.version != a.install.release.version || now->release.isSigned != a.install.release.isSigned) {
@@ -211,6 +213,9 @@ void Actions::choose(const QString &app, int number, int choice)
             }
             a.install = *now;
             a.install.personWantsRepair = repair;
+        } else if (m_offers.installed(app).entries != a.asked.entries) {
+            askRemove(app);                                              // not what the yes was for
+            return;
         }
         // a new try: whatever the person agreed to was for the last one
         a.saysClosed = a.install.personSaysClosed = a.install.personGoesOn = a.install.personAskedForOlder = false;
@@ -265,7 +270,7 @@ void Actions::cancelDownload(const QString &app)
 void Actions::startRemoval(const QString &app)
 {
     set(app, Doing::Removing);
-    onWorker([this, app, request = RemovalRequest{app, m_apps[app].saysClosed}] {
+    onWorker([this, app, request = RemovalRequest{app, m_apps[app].saysClosed, m_apps[app].asked}] {
         const Work::Done done = m_work.remove(request, [this, app] { post([this, app] { m_apps[app].stillRunning = true; ++m_revision; emit progressChanged(); }); });
         post([this, app, done] { ended(app, done); });
     });
@@ -293,6 +298,7 @@ void Actions::ended(const QString &app, const Work::Done &done)
     emit installedChanged(app);                                          // first: what is said depends on it
     if (const auto *no = std::get_if<Refused>(&done)) {
         a.removalWaits = no->removalWaits;
+        if (!a.removing) a.asked = m_offers.installed(app);              // for a removal that it may offer to finish
         // a file that isn't right is fetched anew the next time
         if (no->why == Refusal::CheckFailed || no->why == Refusal::WrongApp || no->why == Refusal::WrongVersion) m_work.discard(a.install.downloadedFile);
         if (no->why == Refusal::Unfinished && m_looked && m_skipped.contains(app)) { say(app, notLookedAt(m_offers.name(app))); return; }
@@ -318,6 +324,7 @@ void Actions::came(const QString &app, const Outcome &o, bool fromRecovery)
     App &a = m_apps[app];
     a.removing = o.kind == Record::Kind::Removal;
     a.removalWaits = o.removalWaits || (a.removing && o.result == Result::CantCheck);
+    if (a.removing) a.asked = m_offers.installed(app);                   // finishing it, or trying again, is for this
     if (!o.version.isEmpty()) a.version = o.version;
     if (o.result == Result::Installed || o.result == Result::InstalledRestartNeeded || o.result == Result::Removed || o.result == Result::RemovedFilesLeft)
         a.failedRemovals = 0;

@@ -7,6 +7,8 @@
 #include "runner.h"
 
 #include <QAbstractListModel>
+#include <QDateTime>
+#include <QTimer>
 
 class CatalogModel : public QAbstractListModel
 {
@@ -33,9 +35,12 @@ public:
     QString channel() const { return m_client->channel().name; }
     QString sourceNotice() const;
     QString oldNotice() const;
-    QString oldSince() const;                    // as Offers wants it
+    ListAge listAge() const;                     // as Offers wants it
+    QByteArray asText() const;                   // for --list-and-exit
 
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void opened();                   // the window came to the front: an old list is refreshed
+    void tick();                                 // once a minute: notices an old list, and that the PC was asleep
     icesuite::Inventory installed(const QString &app) const { return m_installed.value(app); }
     void lookAgain(const QString &app);          // what is installed of this one
     QString nameOf(const QString &app) const;    // the id when the channel doesn't know it
@@ -50,14 +55,18 @@ signals:
 private:
     void setStatus(const QString &s);
     void allChanged();
+    bool needsRefresh() const;
     void updateRows();
     const icesuite::IndexEntry *entryOf(const QString &app) const;         // nothing when the channel's list doesn't have it
     void readInstalled(const QString &app);
     QString actionFor(const QString &app) const;
     QString installedText(const QString &app, const QString &offeredVersion) const;
     icesuite::FeedClient *m_client;
+    QTimer m_minutes;
     QString m_status;
     bool m_failed = false;
+    bool m_slept = false;                              // the next tick refreshes an old list
+    QDateTime m_lastTry, m_lastTick;
     // The apps' ids, as the window has them: the channel's, then those that Windows lists for this user and the channel doesn't.
     QStringList m_rows;
     QHash<QString, QString> m_names;                   // as Windows lists them

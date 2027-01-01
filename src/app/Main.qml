@@ -10,6 +10,7 @@ ApplicationWindow {
     height: 520
     visible: true
     title: qsTr("IceSuite Manager")
+    onActiveChanged: if (active) catalog.opened()
     onClosing: close => { close.accepted = actions.mayClose() }
 
     // A new message, or one that moved, can't be answered at once: the second click of a double click would hit it unread.

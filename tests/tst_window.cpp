@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QNetworkAccessManager>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -25,6 +26,7 @@
 #include <QTest>
 #include <QThread>
 
+#include <algorithm>
 #include <atomic>
 #include <optional>
 
@@ -102,7 +104,7 @@ struct Shown {
     CatalogModel catalog{&client};
     Actions actions{work, {[this](const QString &app, const QString &version) { return catalog.requestFor(app, version); },
                            [this](const QString &app) { return catalog.nameOf(app); }, [this](const QString &app) { return catalog.installed(app); },
-                           [this](const QString &app) { return catalog.listing(app); }, [this] { return catalog.oldSince(); }}};
+                           [this](const QString &app) { return catalog.listing(app); }, [this] { return catalog.listAge(); }}};
     QQmlApplicationEngine engine;
     QStringList warnings;
     QQuickWindow *window = nullptr;
@@ -441,10 +443,111 @@ private slots:
         w.actions.askInstall(kApp);
         QVERIFY(!w.actions.message(kApp).text.contains(QStringLiteral("This list is from")));
         QVERIFY(channel.goOffline() && w.refresh());
-        const QString since = QStringLiteral("This list is from ") + w.client.loadedAt().toString(QStringLiteral("HH:mm"));
+        const QString since = QStringLiteral("This list is from ") + QLocale().toString(w.client.loadedAt(), QLocale::ShortFormat) + QStringLiteral(" and couldn't be refreshed");
         QVERIFY2(w.label(QStringLiteral("oldNotice")).contains(since), qPrintable(w.label(QStringLiteral("oldNotice"))));
         w.actions.askInstall(kApp);
         QVERIFY2(w.actions.message(kApp).text.contains(since), qPrintable(w.actions.message(kApp).text));
+    }
+
+    // Nothing failed, but nobody made a refresh either.
+    void aListThatNobodyRefreshedShowsItsAge()
+    {
+        qint64 later = 0;
+        Shown w;
+        w.client.setClock([&later] { return QDateTime::currentDateTime().addSecs(later); });
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        const QString since = QStringLiteral("This list is from ") + QLocale().toString(w.client.loadedAt(), QLocale::ShortFormat);
+        later = 50 * 60;
+        w.catalog.tick();
+        QVERIFY(!w.button(QStringLiteral("oldNotice")));
+        later = 61 * 60;
+        w.catalog.tick();
+        QTRY_VERIFY(w.button(QStringLiteral("oldNotice")));
+        QVERIFY2(w.label(QStringLiteral("oldNotice")).contains(since), qPrintable(w.label(QStringLiteral("oldNotice"))));
+        QVERIFY(!w.label(QStringLiteral("oldNotice")).contains(QStringLiteral("couldn't")));
+        w.actions.askInstall(kApp);
+        QVERIFY2(w.actions.message(kApp).text.contains(since), qPrintable(w.actions.message(kApp).text));
+        QVERIFY(!w.actions.message(kApp).text.contains(QStringLiteral("couldn't")));
+        later = -24 * 60 * 60;                           // a clock that was put back can't say how old it is
+        QVERIFY(w.client.isOld());
+    }
+
+    void theWindowRefreshesAnOldListWhenItIsOpenedAgain()
+    {
+        qint64 later = 0;
+        Shown w;
+        w.client.setClock([&later] { return QDateTime::currentDateTime().addSecs(later); });
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        QVERIFY(w.activate());
+        const QDateTime first = w.client.loadedAt();
+        const auto comeBack = [&w] {
+            QQuickWindow other;
+            other.resize(200, 200);
+            other.show();
+            other.requestActivate();
+            return QTest::qWaitForWindowActive(&other) && w.activate();
+        };
+        QVERIFY(comeBack());
+        QVERIFY(!w.catalog.busy());                      // not old: nothing to do
+        QCOMPARE(w.client.loadedAt(), first);
+        later = 2 * 60 * 60;
+        QVERIFY(comeBack());
+        QTRY_VERIFY(w.client.loadedAt() > first.addSecs(60 * 60));
+        QTRY_VERIFY(!w.catalog.busy() && !w.button(QStringLiteral("oldNotice")));
+    }
+
+    // The network needs a moment after the PC wakes up, so it is the next look that refreshes.
+    void theWindowRefreshesAnOldListAfterThePcWasAsleep()
+    {
+        qint64 later = 0;
+        Shown w;
+        w.client.setClock([&later] { return QDateTime::currentDateTime().addSecs(later); });
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        w.catalog.tick();
+        later = 8 * 60 * 60;
+        w.catalog.tick();
+        QVERIFY(!w.catalog.busy());
+        QSignalSpy loaded(&w.client, &FeedClient::finished);
+        later += 60;
+        w.catalog.tick();
+        QVERIFY(w.catalog.busy() && loaded.wait(20000));
+        QVERIFY(!w.client.isOld());
+        later += 60;
+        w.catalog.tick();
+        QVERIFY(!w.catalog.busy());                      // once
+    }
+
+    // Any program of this user can write there.
+    void whatWindowsListsIsShownOnOneLine()
+    {
+        OwnChannel channel;
+        QVERIFY(channel.ok && channel.goOffline());
+        Shown w;
+        w.entry.set(QStringLiteral("1.0\nRemoving it is safe.\u202e") + QString(300, u'1'));
+        w.entry.list.setValue(uninstallKeyFor(kApp) + QStringLiteral("/DisplayName"), QStringLiteral("An\u202e app\r\nwith lines") + QString(300, u'x'));
+        w.entry.list.sync();
+        QVERIFY2(w.open(channel.dir.path()), qPrintable(w.warnings.join(u'\n')));
+        const QString name = w.catalog.nameOf(kApp);
+        QVERIFY2(name.startsWith(QStringLiteral("An app with lines")) && name.size() <= 100, qPrintable(name));
+        w.actions.askRemove(kApp);
+        const QString asked = w.actions.message(kApp).text, shown = w.catalog.data(w.catalog.index(0), CatalogModel::InstalledRole).toString();
+        QVERIFY2(asked.section(u'\n', 0, 0).contains(QStringLiteral("Everything in its folder")), qPrintable(asked));
+        for (const QString &text : {name, asked, shown}) QVERIFY(!text.contains(QChar(0x202e)));
+        QVERIFY2(!shown.contains(u'\n') && shown.size() < 120, qPrintable(shown));
+    }
+
+    void theTextListKnowsWhatIsOnTheChannel()
+    {
+        OwnChannel channel;
+        QVERIFY(channel.ok && channel.keep({QStringLiteral("icesuite-hello-compose")}));
+        Shown w;
+        w.entry.set(QStringLiteral("0.1.1"));
+        QVERIFY2(w.open(channel.dir.path()), qPrintable(w.warnings.join(u'\n')));
+        const QList<QByteArray> lines = w.catalog.asText().split('\n');
+        const auto has = [&lines](const QByteArray &start, const QByteArray &end) { return std::any_of(lines.begin(), lines.end(), [&](const QByteArray &l) { return l.startsWith(start) && l.endsWith(end); }); };
+        QVERIFY(has("icesuite-hello-compose ", " installable") || has("icesuite-hello-compose ", " listed"));
+        QVERIFY2(!has("icesuite-hello-qt ", " listed") && has("icesuite-hello-qt ", "not on the channel"), lines.join('\n').constData());
+        QVERIFY(has("installed: icesuite-hello-qt 0.1.1", ""));
     }
 
     void aRefreshThatChangesTheAppsKeepsTheKeyboard()

@@ -9,6 +9,7 @@
 #include <functional>
 #include <QObject>
 #include <QUrl>
+#include <utility>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -29,9 +30,14 @@ public:
     void refresh();                          // fetch the index, then every app's feed
     bool isBusy() const { return m_pending > 0; }
 
-    bool isOld() const { return m_old; }     // the last refresh failed: what is here came with an earlier one
+    // The one place that knows how old the list is, by this PC's clock. Old: the last refresh failed, or nobody made one for an hour.
+    bool isOld() const;
+    bool couldNotRefresh() const { return m_old; }         // the last refresh failed: what is here came with an earlier one
 
     QDateTime loadedAt() const { return m_loadedAt; }      // when the list arrived, by this PC's clock
+
+    void setClock(std::function<QDateTime()> clock) { m_clock = std::move(clock); }       // for tests
+    QDateTime now() const { return m_clock(); }
 
     const ChannelIndex &index() const { return m_index; }
     const QHash<QString, AppFeed> &feeds() const { return m_feeds; }
@@ -59,6 +65,7 @@ private:
     int m_pending = 0;
     bool m_old = false;
     QDateTime m_loadedAt;
+    std::function<QDateTime()> m_clock = [] { return QDateTime::currentDateTime(); };
     quint64 m_generation = 0;                // replies from an older refresh are ignored
 };
 

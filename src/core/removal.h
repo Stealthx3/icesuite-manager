@@ -14,6 +14,7 @@ namespace icesuite {
 struct RemovalRequest {
     QString app;
     bool personSaysClosed = false;     // as in InstallRequest: the answer to that one question, for this one removal
+    std::optional<Inventory> askedAbout;       // what was installed when the person was asked. Anything else is refused as Changed
 };
 
 class PreparedRemoval

@@ -1414,6 +1414,23 @@ private slots:
         QCOMPARE(int(whyRefused(v)), int(Refusal::CheckNotCompleted));
     }
 
+    void removesOnlyWhatWasAskedAbout()
+    {
+        World w;
+        TestSystem s(data(), w);
+        w.entries.entries = {appIn(data() + QStringLiteral("-app"))};
+        RemovalRequest r{kApp};
+        r.askedAbout = w.entries;
+        QVERIFY(!refusal(prepareRemoval(s, r)));
+        r.askedAbout->entries[0].uninstallCommand = QStringLiteral("\"C:\\Other\\unins000.exe\"");
+        const auto no = refusal(prepareRemoval(s, r));
+        QVERIFY(no);
+        QCOMPARE(int(*no), int(Refusal::Changed));
+        r.askedAbout->entries.clear();                   // nothing was there then
+        QCOMPARE(int(refusal(prepareRemoval(s, r)).value()), int(Refusal::Changed));
+        QVERIFY(s.runFolders().isEmpty() && s.lastProgram.isEmpty());
+    }
+
     void somethingChangedBeforeTheStart()
     {
         World w;

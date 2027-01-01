@@ -92,6 +92,7 @@ private:
     Inventory m_before;
     bool m_personSaysClosed = false;
     QByteArray m_unfinishedRemoval;           // the record of the removal this repairs
+    QByteArray m_answeredRemoval;             // the record of one that installing it again by hand has answered
     QString m_oldFolder;                      // of a removal that installing it again by hand has answered: for the outcome
     std::unique_ptr<Hold> m_lock;
     RunFolder m_folder;

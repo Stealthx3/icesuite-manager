@@ -47,8 +47,10 @@ Result judgeRemoval(const Inventory &before, const Inventory &after, const Remai
 
 // Shared with recover():
 Watch watchRemoval(System &system, InstallerProcess *process, const QString &app, const Record &record);
-// Where the old files are, when that isn't the folder the app is listed in now.
-QString oldFolderOf(const Record &removal, const Inventory &now);
+// Where the old files are, when that isn't the folder the app is listed in now, and unless that folder is known to be gone.
+QString oldFolderOf(const Record &removal, const Inventory &now, const Remains &left);
+// A refusal while a removal that stopped halfway is on record: says so, and where its files are.
+Refused besideRemoval(const System &system, Refused no, const std::optional<Record> &unfinished);
 // Judges, removes the run folder, and removes or rewrites the record. While the app is locked.
 Outcome settleRemoval(System &system, const QString &app, const Record &record, std::optional<quint32> exitCode);
 

@@ -87,7 +87,7 @@ users that appears meanwhile is another install, which doesn't touch this user's
 | Same entry, `.exe` or `.dat` gone | Windows' entry was left behind | repair, then remove |
 | No entry, `.dat` there | **Wasn't finished** | finish removing; if that can't run, repair |
 | No entry, no `.dat`, folder there | Removed, some files are left in its folder | open the folder |
-| No entry, no folder | Removed | nothing |
+| No entry, no folder | Removed (if the app is still installed for everyone, the window says so) | nothing |
 
 - **The `.exe` goes last,** half a second after the rest. If only it is left, the manager looks again for up to 5 seconds.
 - **The exit code never decides.** Inno returns 0 as soon as its second program reports success, even if files
@@ -119,9 +119,13 @@ them back and then remove it properly." After the repair the person chooses: **r
   repaired app.
 - **When an unfinished uninstall's app is there again** (coordinating session, 31 Dec; the owner may overrule):
   - **Installed again by hand:** that is the answer. The record goes, and nobody is asked. If the old files lie in another folder,
-    the result names it, for information.
+    the result names it, for information. Before an install or update, the record stays until that run replaces it, so it
+    isn't lost when the person doesn't go on. A folder that is known to be gone is never named.
   - **Installed for all users by hand:** no answer. The record stays, because that install doesn't touch the old files. The
-    manager can't finish the removal beside it, so what helps is Windows' list, or forgetting the removal.
+    manager can't finish the removal beside it, so what helps is Windows' list, or forgetting the removal. The refusal says that
+    there is one, and the window offers "forget it" directly, after naming the old folder.
+  - **Installed for all users into the same folder:** its `.dat` is then taken for the old one's, so the manager says "wasn't
+    finished" until the person has it forgotten.
   - **After our own repair, whatever its result was:** "Remove *App*, or keep it?", right away and once more at the next start. No answer then means keep.
     Until the question at the next start, an update is refused with this reason. If the old files lie in another folder, the
     question names it: after "keep", nobody remembers it.

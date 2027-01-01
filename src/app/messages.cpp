@@ -258,7 +258,7 @@ Message about(const Unresolved &u, const QString &name)
     return error(say(tr("An earlier install or removal of %1 couldn't be checked. Restart your PC, then open IceSuite Manager again.").arg(name)));
 }
 
-Message askToInstall(Install what, const QString &name, const QString &version, const QString &installed, bool isSigned, const QString &oldSince)
+Message askToInstall(Install what, const QString &name, const QString &version, const QString &installed, bool isSigned, const ListAge &age)
 {
     QString text;
     const bool repair = what == Install::Repair || what == Install::RepairToRemove;
@@ -271,7 +271,7 @@ Message askToInstall(Install what, const QString &name, const QString &version, 
     if (repair && !installed.isEmpty() && installed != version)
         text += u'\n' + tr("The channel no longer has version %1, so version %2 is installed.").arg(installed, version);
     if (!isSigned) text += u'\n' + tr("The app isn't signed yet: IceSuite Manager can check that the file is the one the channel lists, but not who made it.");
-    if (!oldSince.isEmpty()) text += u'\n' + tr("This list is from %1 and couldn't be refreshed, so there may be a newer version.").arg(oldSince);
+    if (!age.since.isEmpty()) text += u'\n' + tr("This list is from %1 and couldn't be refreshed, so there may be a newer version.").arg(age.since);
     text += u'\n' + tr("Windows should not ask you for permission during this install. If it does, choose No.");
     return {text, {}, {{Choice::Start, what == Install::Update ? tr("Update") : what == Install::New ? tr("Install") : tr("Repair")}, {Choice::Dismiss, tr("Cancel")}}};
 }

@@ -31,6 +31,8 @@ void FeedClient::setChannelRoot(const QUrl &root)
     m_old = false;
 }
 
+bool FeedClient::isOld() const { return m_old; }
+
 void FeedClient::fail(const QString &message)
 {
     m_old = !m_index.apps.isEmpty();
@@ -123,7 +125,7 @@ void FeedClient::onIndex(QNetworkReply *reply, const QByteArray &body)
         return;
     }
     m_index = parsed.value;
-    m_loadedAt = QDateTime::currentDateTime();
+    m_loadedAt = now();
     m_feeds.clear();
     m_old = false;
     emit indexLoaded();

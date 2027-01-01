@@ -33,9 +33,12 @@ public:
     QString channel() const { return m_client->channel().name; }
     QString sourceNotice() const;
     QString oldNotice() const;
-    QString oldSince() const;                    // as Offers wants it
+    ListAge listAge() const;                     // as Offers wants it
+    QByteArray asText() const;                   // for --list-and-exit
 
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void opened();                   // the window came to the front: an old list is refreshed
+    void tick();                                 // once a minute: notices an old list, and that the PC was asleep
     icesuite::Inventory installed(const QString &app) const { return m_installed.value(app); }
     void lookAgain(const QString &app);          // what is installed of this one
     QString nameOf(const QString &app) const;    // the id when the channel doesn't know it

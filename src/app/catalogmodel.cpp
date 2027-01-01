@@ -182,15 +182,38 @@ QString CatalogModel::sourceNotice() const
 
 QString CatalogModel::oldNotice() const
 {
-    if (m_client->isOld()) return tr("This list is from %1 and couldn't be refreshed. It may be out of date. Removing apps works without it.").arg(oldSince());
+    if (m_client->isOld()) return tr("This list is from %1 and couldn't be refreshed. It may be out of date. Removing apps works without it.").arg(listAge().since);
     return m_failed && !m_rows.isEmpty() ? tr("The channel's list couldn't be loaded. Apps that are installed for you can still be removed.") : QString();
 }
 
-QString CatalogModel::oldSince() const
+void CatalogModel::opened() {}
+void CatalogModel::tick() {}
+
+ListAge CatalogModel::listAge() const
 {
     if (!m_client->isOld()) return {};
     const QDateTime at = m_client->loadedAt();
-    return at.date() == QDate::currentDate() ? at.toString(QStringLiteral("HH:mm")) : QLocale().toString(at, QLocale::ShortFormat);
+    return {at.date() == QDate::currentDate() ? at.toString(QStringLiteral("HH:mm")) : QLocale().toString(at, QLocale::ShortFormat), true};
+}
+
+QByteArray CatalogModel::asText() const
+{
+    QByteArray text;
+    if (!sourceNotice().isEmpty()) text += "notice: " + sourceNotice().toUtf8() + "\n";
+    text += "channel: " + m_client->index().channel.toUtf8() + "\n";
+    for (int i = 0; i < rowCount(); ++i) {
+        const QModelIndex ix = index(i);
+        text += data(ix, AppRole).toString().toUtf8() + ' ' + data(ix, VersionRole).toString().toUtf8() + ' '
+              + (data(ix, InstallableRole).toBool() ? "installable" : "listed") + '\n';
+    }
+    for (const QString &app : m_rows) {
+        const Inventory inv = installed(app);
+        for (const InstalledApp &a : inv.entries)
+            text += "installed: " + app.toUtf8() + ' ' + a.version.toUtf8() + ' ' + scopeName(a.scope).toUtf8() + '\n';
+        if (!inv.isKnown()) text += "installed: " + app.toUtf8() + " unknown, " + inv.error.toUtf8() + '\n';
+    }
+    for (const QString &p : m_client->problems()) text += "problem: " + p.toUtf8() + '\n';
+    return text;
 }
 
 void CatalogModel::refresh()

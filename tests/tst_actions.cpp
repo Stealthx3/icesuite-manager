@@ -8,6 +8,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
@@ -184,6 +185,32 @@ private slots:
         w.choose(Choice::Start);
         SETTLED(w);
         QVERIFY(!w.askedToRemove[2].personSaysClosed);
+    }
+
+    // The yes was for what was installed when it was asked.
+    void removingAsksAgainWhenTheEntryHasChanged()
+    {
+        Window w;
+        w.now.entries = {entry(QStringLiteral("1.0.0"))};
+        w.now.entries[0].uninstallCommand = QStringLiteral("\"C:\\App\\unins000.exe\"");
+        const Inventory first = w.now;
+        w.answers = {no(Refusal::CantTellIfOpen), no(Refusal::Changed)};
+        w.actions.askRemove(kApp);
+        w.choose(Choice::Start);
+        QTRY_VERIFY(offers(w.message(), Choice::SaysClosed));
+        QVERIFY(w.askedToRemove[0].askedAbout && w.askedToRemove[0].askedAbout->entries == first.entries);
+        w.now.entries[0].uninstallCommand = QStringLiteral("\"C:\\App\\unins001.exe\"");
+        w.choose(Choice::SaysClosed);
+        QTRY_VERIFY(offers(w.message(), Choice::TryAgain));
+        QVERIFY(w.askedToRemove[1].askedAbout && w.askedToRemove[1].askedAbout->entries == first.entries);     // still what was asked about
+        w.choose(Choice::TryAgain);
+        QVERIFY(offers(w.message(), Choice::Start) && w.quiet());
+        QCOMPARE(w.askedToRemove.size(), 2);
+        w.answers = {outcome(Result::Removed, Record::Kind::Removal)};
+        w.choose(Choice::Start);
+        SETTLED(w);
+        QVERIFY(w.askedToRemove.last().askedAbout && w.askedToRemove.last().askedAbout->entries == w.now.entries);
+        QVERIFY(!w.askedToRemove.last().personSaysClosed);
     }
 
     // After two failed tries: no third one, but a repair, and then the question whether to remove or keep.
@@ -460,6 +487,42 @@ private slots:
         QVERIFY(fetched(through));
         QVERIFY(names(elsewhere.path()).contains(ours) && names(elsewhere.path()).contains(part));
         QVERIFY(QDir().rmdir(link));                     // the link, not what it leads to
+    }
+
+    // A file that isn't right has to go, or every new try finds it again. It is one file, of our own, by its name.
+    void aBadFileGoesAlsoBehindALink()
+    {
+        const auto junction = [](const QString &link, const QString &to) {
+            return QProcess::execute(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"), QDir::toNativeSeparators(link), QDir::toNativeSeparators(to)}) == 0;
+        };
+        const QUrl url(QStringLiteral("https://github.com/Stealthx3/icesuite-test/releases/download/x/a.exe"));
+        InstallRequest r = requestFor(kApp, QStringLiteral("1.0.0"));
+        r.installer.url = url;
+        r.installer.sha256 = QCryptographicHash::hash("a", QCryptographicHash::Sha256);
+        r.channel = testChannel();
+        FakeNetwork network(url, QByteArray(100, 'b'));
+        QTemporaryDir place, elsewhere;
+        const QString link = place.filePath(QStringLiteral("link")), data = link + QStringLiteral("/data");        // the link is above the data folder
+        QVERIFY(junction(link, elsewhere.path()));
+        const QString there = elsewhere.filePath(QStringLiteral("data/downloads")), old = there + QStringLiteral("/icesuite-old-%1.exe").arg(QString(32, u'a')),
+                      mine = there + QStringLiteral("/setup.exe");
+        QVERIFY(QDir().mkpath(there));
+        for (const QString &name : {old, mine}) {
+            QFile f(name);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write("x") == 1 && f.setFileTime(QDateTime::currentDateTime().addDays(-30), QFileDevice::FileModificationTime));
+        }
+        LiveSystem system(data);
+        RealWork work(system, &network, data);
+        QString path;
+        work.fetch(r, [](qint64) {}, [&](const QString &p, const QString &) { path = p; });
+        QTRY_VERIFY(!path.isEmpty());
+        QVERIFY(QFile::exists(path));
+        work.discard(QFileInfo(mine).fileName().prepend(QFileInfo(path).path() + u'/'));
+        QVERIFY(QFile::exists(mine));                    // not ours
+        work.discard(path);
+        QVERIFY(!QFile::exists(path));
+        QVERIFY(QFile::exists(old));                     // tidying up by age is another matter: never through a link
+        QVERIFY(QDir().rmdir(link));
     }
 
     void downloadsAreKeptUntilTheyAreDiscarded()

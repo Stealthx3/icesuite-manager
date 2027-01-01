@@ -10,7 +10,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); self=$here/$(basename "$0")
 lab=${ICESUITE_LAB:-$here/../../icesuite-lab}
 me=IceSuiteManager                                # the visit's name; also whom the guest is kept for
-domain=lab-icesuite-lab-win11dev                  # the only guest this script ever touches
+domain="lab-icesuite-lab-win11dev"                # the only guest this script ever touches
 guest_script='C:\icesuite-manager-lab\guest.ps1'
 all=(normal others elevate signout restart power drive)
 

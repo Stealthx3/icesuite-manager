@@ -254,7 +254,7 @@ private slots:
         QAccessible::installUpdateHandler(before);
         QVERIFY2(there, qPrintable(w.focus()));
         QVERIFY2(heard.contains(QStringLiteral("Remove IceSuite Hello Qt")), qPrintable(heard));       // or nobody would know what the no is for
-        const auto *edge = w.button(choice(Choice::Dismiss))->property("background").value<QQuickItem *>();
+        auto *edge = w.button(choice(Choice::Dismiss))->property("background").value<QQuickItem *>();
         QVERIFY(edge && QQmlProperty(edge, QStringLiteral("border.width")).read().toInt() >= 2);      // and it can be seen
         w.key(Qt::Key_Return);
         QTRY_VERIFY(w.actions.message(kApp).isEmpty());

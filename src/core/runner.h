@@ -23,6 +23,7 @@ enum class Refusal {
     Busy,                // another install of this app is going on
     Unfinished,          // an earlier install or removal was interrupted: recover() first
     RemovalUnfinished,   // a removal stopped halfway: finish it (removal.h), or repair the app (personWantsRepair)
+    AppIsBack,           // we repaired the app of a removal that stopped halfway: remove it or keep it? (KeepOrRemove)
     RestartFirst,        // the next restart deletes or replaces files in the app's folder: ask (personGoesOn)
     CantReadInstalled,   // Windows' list of installed apps couldn't be read
     InstalledForAll,     // it is there for all users already
@@ -107,11 +108,11 @@ enum class Result {
     // Removing:
     Removed,
     RemovedFilesLeft,        // removed; the app's folder is still there, whoever the files in it belong to
-    NotRemoved,              // everything needed is still there: offer to try again
+    NotRemoved,              // not completely: its entry and uninstaller are still there: offer to try again
     EntryLeft,               // Windows still lists it, but its uninstaller is gone: offer a repair, then removing it
     RemovalUnfinished,       // stopped halfway: offer to finish it, or a repair
     InstalledAgain,          // someone installed it meanwhile: nothing to say about the removal
-    KeepOrRemove,            // it stopped halfway earlier, and the app is there again: ask which (forgetRemoval, prepareRemoval)
+    KeepOrRemove,            // it stopped halfway, and we repaired the app: ask which, for the last time; no answer means keep
 };
 struct Outcome {
     Result result;
@@ -119,7 +120,10 @@ struct Outcome {
     QString version;
     std::optional<quint32> exitCode;      // of a removal only a detail: it decides nothing
     Record::Kind kind = Record::Kind::Install;
-    bool removalWaits = false;            // a removal that stopped halfway is still to be finished, repaired or forgotten
+    bool removalWaits = false;            // a removal that stopped halfway is still on record. When an install has this and the app
+                                          // is there: ask now whether to remove or keep it (prepareRemoval, forgetRemoval)
+    QString oldFolder;                    // with that question: where the old files are, if that isn't the app's folder now.
+                                          // For the window only: a path never goes into a report
     bool restart = false;                 // the next restart changes files in its folder: restart, then repair if it's installed
 };
 

@@ -133,7 +133,11 @@ public:
         if (--world.secondProgram == 0 && world.secondEnds) world.secondEnds(world);
         return {{QStringLiteral("setup.tmp")}, true};
     }
-    OpenPrograms openUninstallers(const QString &, const QString &) const override { return openPrograms(QStringLiteral("/runs/run-")); }
+    bool uninstallerUnknown = false;             // someone's uninstaller runs that we may not look at
+    OpenPrograms openUninstallers(const QString &, const QString &) const override
+    {
+        return uninstallerUnknown ? OpenPrograms{{}, false} : openPrograms(QStringLiteral("/runs/run-"));
+    }
     std::optional<QStringList> planned = QStringList();
     std::optional<QStringList> plannedChanges() const override { return planned; }
     QString standard;
@@ -1545,8 +1549,9 @@ private slots:
         writeFile(folder + QStringLiteral("/mine.txt"), "x");             // the folder stays, which doesn't count
         w.installs = [&](World &x) { allGoes(x, folder); };
         TestSystem s(data(), w);
-        s.secondUnknown = true;
+        s.uninstallerUnknown = true;
         QCOMPARE(removed(s), ::result(Result::RemovedFilesLeft));
+        QVERIFY(s.runFolders().isEmpty() && s.recordedApps().isEmpty());
         // but while something is left, it may be ours
         w.entries.entries = {appIn(folder)};
         w.installs = [&](World &x) { entryGoes(x); };
@@ -1561,9 +1566,10 @@ private slots:
         World w;
         const QString folder = data() + QStringLiteral("-app");
         w.entries.entries = {appIn(folder)};
-        w.installs = [&](World &x) { entryGoes(x); x.exitCode = 1; x.secondProgram = 4; };
-        w.secondEnds = [&](World &x) { allGoes(x, folder); };
         TestSystem s(data(), w);
+        // and the app is started again meanwhile, which must not make this endless
+        w.installs = [&](World &x) { entryGoes(x); x.exitCode = 1; x.secondProgram = 4; s.open.names << QStringLiteral("app.exe"); };
+        w.secondEnds = [&](World &x) { allGoes(x, folder); };
         QCOMPARE(removed(s), ::result(Result::Removed));
         QCOMPARE(w.secondProgram, 0);
     }

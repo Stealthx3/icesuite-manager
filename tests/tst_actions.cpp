@@ -69,12 +69,13 @@ struct Window {
     bool quiet() const { return actions.busyText(kApp).isEmpty(); }
     // the answer to each install, one after the other, and what each was asked with
     QList<Work::Done> answers;
+    Work::Done next() { return answers.isEmpty() ? Work::Done(Refused{Refusal::Closing, {}}) : answers.takeFirst(); }      // asked though nobody expected it: no crash
     QList<InstallRequest> asked;
     QList<RemovalRequest> askedToRemove;
     Window()
     {
-        work.installs = [this](const InstallRequest &r, const std::function<void()> &) { asked << r; return answers.takeFirst(); };
-        work.removes = [this](const RemovalRequest &r, const std::function<void()> &) { askedToRemove << r; return answers.takeFirst(); };
+        work.installs = [this](const InstallRequest &r, const std::function<void()> &) { asked << r; return next(); };
+        work.removes = [this](const RemovalRequest &r, const std::function<void()> &) { askedToRemove << r; return next(); };
     }
 };
 #define SETTLED(w) QTRY_VERIFY((w).quiet() && (w).answers.isEmpty())

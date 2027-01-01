@@ -52,7 +52,8 @@ int main(int argc, char *argv[])
     Actions actions(work, {[&catalog](const QString &app, const QString &version) { return catalog.requestFor(app, version); },
                            [&catalog](const QString &app) { return catalog.nameOf(app); },
                            [&catalog](const QString &app) { return catalog.installed(app); },
-                           [&catalog](const QString &app) { return catalog.listing(app); }});
+                           [&catalog](const QString &app) { return catalog.listing(app); },
+                           [&] { return catalog.oldSince(); }});
     QObject::connect(&actions, &Actions::installedChanged, &catalog, &CatalogModel::lookAgain);
 
     QQmlApplicationEngine engine;

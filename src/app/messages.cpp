@@ -258,7 +258,7 @@ Message about(const Unresolved &u, const QString &name)
     return error(say(tr("An earlier install or removal of %1 couldn't be checked. Restart your PC, then open IceSuite Manager again.").arg(name)));
 }
 
-Message askToInstall(Install what, const QString &name, const QString &version, const QString &installed, bool isSigned)
+Message askToInstall(Install what, const QString &name, const QString &version, const QString &installed, bool isSigned, const QString &)
 {
     QString text;
     const bool repair = what == Install::Repair || what == Install::RepairToRemove;

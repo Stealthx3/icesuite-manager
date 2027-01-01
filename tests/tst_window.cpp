@@ -8,6 +8,9 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -15,6 +18,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -51,6 +55,35 @@ struct Entry {
 };
 QString choice(Choice c) { return QStringLiteral("choice-%1-%2").arg(kApp).arg(int(c)); }
 
+// A channel of its own, which a test can change.
+struct OwnChannel {
+    QTemporaryDir dir;
+    bool ok = true;
+    OwnChannel()
+    {
+        ok = QDir(dir.path()).mkpath(QStringLiteral("windows"));
+        const QDir from(QStringLiteral(FIXTURES_DIR "/channel/windows"));
+        for (const QString &name : from.entryList(QDir::Files)) ok = ok && QFile::copy(from.filePath(name), file(name));
+    }
+    QString file(const QString &name) const { return dir.filePath(QStringLiteral("windows/") + name); }
+    // only these apps are on it
+    bool keep(const QStringList &apps)
+    {
+        QFile in(QStringLiteral(FIXTURES_DIR "/channel/windows/index.json"));
+        if (!in.open(QIODevice::ReadOnly)) return false;
+        QJsonObject all = QJsonDocument::fromJson(in.readAll()).object();
+        QJsonArray kept;
+        for (const QJsonValue &v : all.value(QStringLiteral("apps")).toArray())
+            if (apps.contains(v.toObject().value(QStringLiteral("app")).toString())) kept << v;
+        all.insert(QStringLiteral("apps"), kept);
+        const QString to = file(QStringLiteral("index.json"));
+        QFile::remove(to);
+        QFile out(to);
+        return out.open(QIODevice::WriteOnly) && out.write(QJsonDocument(all).toJson()) > 0 && kept.size() == apps.size();
+    }
+    bool goOffline() { return QFile::remove(file(QStringLiteral("index.json"))); }
+};
+
 // What a screen reader is told to say at once.
 QStringList announced;
 void listen(QAccessibleEvent *e)
@@ -69,7 +102,7 @@ struct Shown {
     CatalogModel catalog{&client};
     Actions actions{work, {[this](const QString &app, const QString &version) { return catalog.requestFor(app, version); },
                            [this](const QString &app) { return catalog.nameOf(app); }, [this](const QString &app) { return catalog.installed(app); },
-                           [this](const QString &app) { return catalog.listing(app); }}};
+                           [this](const QString &app) { return catalog.listing(app); }, [this] { return catalog.oldSince(); }}};
     QQmlApplicationEngine engine;
     QStringList warnings;
     QQuickWindow *window = nullptr;
@@ -91,6 +124,12 @@ struct Shown {
         QSignalSpy loaded(&client, &FeedClient::finished);
         catalog.refresh();
         return catalog.listing(kApp) == Listing::Loading && loaded.wait(20000);
+    }
+    bool refresh()
+    {
+        QSignalSpy loaded(&client, &FeedClient::finished);
+        catalog.refresh();
+        return loaded.wait(20000);
     }
     QQuickItem *button(const QString &name) const { return find(window->contentItem(), name); }
     QString label(const QString &name) const { QQuickItem *b = button(name); return b ? b->property("text").toString() : QString(); }
@@ -363,6 +402,98 @@ private slots:
         QTRY_VERIFY(!w.button(QStringLiteral("remove-") + kApp));
     }
 
+    // What is installed comes from Windows' own list, so it can go without ever having seen the channel's.
+    void startedWithoutTheNetworkAnAppCanStillGo()
+    {
+        OwnChannel channel;
+        QVERIFY(channel.ok && channel.goOffline());
+        Shown w;
+        w.entry.set(QStringLiteral("0.1.1"));
+        QVERIFY2(w.open(channel.dir.path()), qPrintable(w.warnings.join(u'\n')));
+        w.window->resize(900, 700);
+        QTRY_VERIFY(w.button(QStringLiteral("remove-") + kApp));
+        QVERIFY(!w.button(QStringLiteral("action-") + kApp));          // nothing to repair it with
+        QVERIFY(w.label(QStringLiteral("oldNotice")).contains(QStringLiteral("couldn't be loaded")));
+        QVERIFY(w.click(QStringLiteral("remove-") + kApp));
+        QVERIFY(w.click(choice(Choice::Start)));
+        QTRY_VERIFY(w.work.calls().contains(QStringLiteral("remove ") + kApp));
+        QTRY_VERIFY(!w.button(QStringLiteral("remove-") + kApp));
+    }
+
+    void anAppThatLeftTheChannelCanStillGo()
+    {
+        OwnChannel channel;
+        QVERIFY(channel.ok && channel.keep({QStringLiteral("icesuite-hello-compose")}));
+        Shown w;
+        w.entry.set(QStringLiteral("0.1.1"));
+        QVERIFY2(w.open(channel.dir.path()), qPrintable(w.warnings.join(u'\n')));
+        QCOMPARE(w.label(QStringLiteral("status")), QStringLiteral("1 app on the channel"));
+        QTRY_VERIFY(w.button(QStringLiteral("remove-") + kApp));
+        QVERIFY2(w.label(QStringLiteral("note-") + kApp).contains(QStringLiteral("isn't on the channel")), qPrintable(w.label(QStringLiteral("note-") + kApp)));
+    }
+
+    void anOldListSaysWhenItCame()
+    {
+        OwnChannel channel;
+        QVERIFY(channel.ok);
+        Shown w;
+        QVERIFY2(w.open(channel.dir.path()), qPrintable(w.warnings.join(u'\n')));
+        w.actions.askInstall(kApp);
+        QVERIFY(!w.actions.message(kApp).text.contains(QStringLiteral("This list is from")));
+        QVERIFY(channel.goOffline() && w.refresh());
+        const QString since = QStringLiteral("This list is from ") + w.client.loadedAt().toString(QStringLiteral("HH:mm"));
+        QVERIFY2(w.label(QStringLiteral("oldNotice")).contains(since), qPrintable(w.label(QStringLiteral("oldNotice"))));
+        w.actions.askInstall(kApp);
+        QVERIFY2(w.actions.message(kApp).text.contains(since), qPrintable(w.actions.message(kApp).text));
+    }
+
+    void aRefreshThatChangesTheAppsKeepsTheKeyboard()
+    {
+        const QString other = QStringLiteral("icesuite-hello-compose");
+        OwnChannel channel;
+        QVERIFY(channel.ok);
+        Shown w;
+        QVERIFY2(w.open(channel.dir.path()), qPrintable(w.warnings.join(u'\n')));
+        QVERIFY(w.activate());
+        QTRY_VERIFY(w.button(QStringLiteral("action-") + other));
+        QVERIFY2(w.tabTo(QStringLiteral("action-") + other), qPrintable(w.focus()));
+        QVERIFY(channel.keep({other}) && w.refresh());
+        QVERIFY2(w.focus().endsWith(other), qPrintable(w.focus()));
+        QVERIFY(channel.keep({kApp, other}) && w.refresh());
+        QVERIFY2(w.focus().endsWith(other), qPrintable(w.focus()));
+        QVERIFY(channel.keep({kApp}) && w.refresh());                  // its own app is gone: the nearest one
+        QVERIFY2(w.focus().endsWith(kApp), qPrintable(w.focus()));
+    }
+
+    // The folder stands on a line of its own, but whoever can't see it needs it before "Forget it".
+    void theFolderIsSpokenToo()
+    {
+        Shown w;
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        Outcome left{Result::RemovalUnfinished, kApp, QStringLiteral("0.1.1"), std::nullopt, Record::Kind::Removal};
+        left.oldFolder = QStringLiteral("D:\\Old");
+        w.work.removes = [left](const RemovalRequest &, const std::function<void()> &) -> Work::Done { return left; };
+        w.actions.askRemove(kApp);
+        w.actions.choose(kApp, w.actions.number(kApp), int(Choice::Start));
+        QTRY_VERIFY(w.button(choice(Choice::FinishRemoval)));
+        QAccessibleInterface *i = QAccessible::queryAccessibleInterface(w.button(QStringLiteral("text-") + kApp));
+        QVERIFY(i);
+        QVERIFY2(i->text(QAccessible::Name).contains(QStringLiteral("D:\\Old")), qPrintable(i->text(QAccessible::Name)));
+    }
+
+    void theRowsAreAListAndQtHasNothingToSay()
+    {
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("deprecated")));
+        Shown w;
+        QVERIFY2(w.open(), qPrintable(w.warnings.join(u'\n')));
+        const auto role = [&](const QString &item) {
+            QAccessibleInterface *i = w.button(item) ? QAccessible::queryAccessibleInterface(w.button(item)) : nullptr;
+            return i ? int(i->role()) : -1;
+        };
+        QCOMPARE(role(QStringLiteral("apps")), int(QAccessible::List));
+        QCOMPARE(role(QStringLiteral("row-") + kApp), int(QAccessible::ListItem));
+    }
+
     // With the messages that Windows sends, but without a real sign-out: that is for the lab guest.
     void aSignOutIsHeldOnlyWhileSomethingRuns()
     {
@@ -444,6 +575,20 @@ private slots:
         w.actions.askRemove(kApp);
         QTRY_VERIFY(w.button(choice(Choice::Start)));
         QVERIFY(take(QStringLiteral("6-question-remove.png")));
+
+        OwnChannel channel;
+        Shown later;
+        later.entry.set(QStringLiteral("0.1.0"));
+        QVERIFY(later.open(channel.dir.path()));
+        QVERIFY(channel.goOffline() && later.refresh());
+        later.actions.askInstall(kApp);
+        QTest::qWait(1500);
+        QVERIFY(later.window->grabWindow().save(QDir(folder).filePath(QStringLiteral("7-old-list.png"))));
+        Shown offline;
+        offline.entry.set(QStringLiteral("0.1.0"));
+        QVERIFY(offline.open(channel.dir.path()));
+        QTest::qWait(1500);
+        QVERIFY(offline.window->grabWindow().save(QDir(folder).filePath(QStringLiteral("8-started-offline.png"))));
     }
 };
 

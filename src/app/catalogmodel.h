@@ -33,6 +33,7 @@ public:
     QString channel() const { return m_client->channel().name; }
     QString sourceNotice() const;
     QString oldNotice() const;
+    QString oldSince() const { return {}; }        // as Offers wants it
 
     Q_INVOKABLE void refresh();
     icesuite::Inventory installed(const QString &app) const { return m_installed.value(app); }

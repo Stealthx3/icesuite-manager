@@ -17,6 +17,8 @@ InstalledState compareInstalled(const QString &installedVersion, const QString &
     return c < 0 ? InstalledState::UpdateAvailable : c > 0 ? InstalledState::NewerThanOffered : InstalledState::Current;
 }
 
+QStringList installedForUser() { return {}; }
+
 #ifdef Q_OS_WIN
 
 namespace {

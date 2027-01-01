@@ -26,14 +26,19 @@ scripts/lab-visit.sh --clean-up ./out
 ```
 
 `./out` is the folder of that visit: its token is in `begin/token`. If the guest isn't kept with that token any more, the
-clean-up waits for a turn like anyone else, up to two hours, because what the visit made may still be in the guest.
+clean-up waits for a turn like anyone else, up to two hours, because what the visit made may still be in the guest. It refuses
+at once while a `win visit` of the killed script still runs, and names its process.
+
+**While a visit waits for its turn, Ctrl+C ends the wait,** and nothing is started. If the script was killed meanwhile, the visit
+still waits and would start the guest later: `lab-visit.log` has the command that ends it.
 
 ## How it runs
 1. **First visit** (`win visit --keep`): before it changes anything, writes down the guest's state: IceSuite's uninstall entries,
    the app folders, the planned deletions, the Run and RunOnce keys, our accounts, the profiles, our tasks, and whether Windows
    signs in by itself. Then unpacks the kit to `C:\icesuite-manager-lab` and makes two accounts there.
 2. **Automatic sign-in** is turned on if it was off, because Windows is started several times, and off again at the end. After a
-   kill the clean-up does that.
+   kill the clean-up does that. If this visit didn't turn it on, it stays as it is: on before means on afterwards, and so
+   does on by somebody else meanwhile (a NOTE in the comparison).
 3. **The parts**, by `win desktop` (the signed-in account, ordinary rights) and `win ssh` (administrator rights). Each step has a
    time limit.
 4. **Last visit** (with the first one's token): brings the results home, stops a step that still runs, removes both accounts with
@@ -43,7 +48,7 @@ clean-up waits for a turn like anyone else, up to two hours, because what the vi
    second clean-up can go on.
 
 **The guest may become someone else's.** Before every part, restart and power cut the script checks that it is still kept with
-our token, and stops otherwise. It touches no other guest than `lab-icesuite-lab-win11dev`. Only one `lab-visit.sh` can run at a time. Ctrl+C doesn't interrupt the first or the last visit.
+our token, and stops otherwise. It touches no other guest than `lab-icesuite-lab-win11dev`. Only one `lab-visit.sh` can run at a time. Ctrl+C doesn't interrupt the first or the last visit once it has its turn.
 
 | Part | What it shows | Review's point |
 | --- | --- | --- |

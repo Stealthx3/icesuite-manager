@@ -9,7 +9,8 @@ param(
   [Parameter(Mandatory)][string]$Part,
   [string]$Who = 'me',          # me, or standard
   [string]$Case = '',
-  [string]$Kit = ''
+  [string]$Kit = '',
+  [switch]$SignInOff            # cleanup: this visit turned automatic sign-in on, so it goes off again
 )
 $ErrorActionPreference = 'Stop'
 $root = 'C:\icesuite-manager-lab'
@@ -323,7 +324,7 @@ switch ($Part) {
     }
     Step 'the passwords' { if (Test-Path $secret) { Remove-Item $secret -Recurse -Force } }
     Step 'automatic sign-in, turned on for the visit' {
-      if ($before -contains 'sign-in: automatic sign-in is off' -and (SignsInByItself)) {
+      if ($SignInOff -and $before -contains 'sign-in: automatic sign-in is off' -and (SignsInByItself)) {
         $tool = 'C:\icesuite-lab\autologon.ps1'                             # icesuite-lab's own; it deletes the stored password too
         if (Test-Path $tool) { powershell -NoProfile -ExecutionPolicy Bypass -File $tool off $env:USERNAME $env:COMPUTERNAME | Out-Null }
         if ((SignsInByItself) -or $LASTEXITCODE) { throw 'run: win autologon off' }
@@ -342,7 +343,11 @@ switch ($Part) {
     Step "'win desktop' tasks" {
       foreach ($t in @(NewTasks)) {
         Unregister-ScheduledTask -TaskName $t.TaskName -Confirm:$false
-        Remove-Item (Join-Path ([IO.Path]::GetTempPath()) $t.TaskName) -Recurse -Force -ErrorAction SilentlyContinue
+      }
+    }
+    Step "'win desktop' folders" {                                          # by themselves: a power cut can lose the task and keep its folder
+      foreach ($d in @(Get-ChildItem $env:TEMP -Directory -Force -Filter 'icesuite-desktop-*' | Where-Object { $before -notcontains "temp: $($_.Name)" })) {
+        Remove-Item -LiteralPath $d.FullName -Recurse -Force
       }
     }
     # What another clean-up would need stays until the very end: the state from before, the accounts' numbers, and results that
@@ -359,6 +364,12 @@ switch ($Part) {
     $report = @($left | ForEach-Object { "FAIL could not be removed: $_" })
     if (Test-Path "$root\state-before.txt") {
       $after = @($after | Where-Object { $_ -ne "folder: $root" }); $report += "FAIL kept for another clean-up: $root"
+    }
+    # Off before, on now, and not by this visit: somebody else wants it on
+    $signIn = 'sign-in: automatic sign-in is off', 'sign-in: automatic sign-in is on'
+    if (-not $SignInOff -and $before -contains $signIn[0] -and $after -contains $signIn[1]) {
+      $report += "NOTE automatic sign-in was turned on by somebody else: left on"
+      $before = @($before | Where-Object { $_ -ne $signIn[0] }) + $signIn[1]
     }
     $report += @($after | Where-Object { $before -notcontains $_ } | ForEach-Object { "FAIL new since before the visit: $_" })
     foreach ($line in @($before | Where-Object { $after -notcontains $_ })) {

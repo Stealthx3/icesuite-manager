@@ -490,8 +490,15 @@ private slots:
     }
 
     // A file that isn't right has to go, or every new try finds it again. It is one file, of our own, by its name.
+    void aBadFileGoesAlsoBehindALink_data()
+    {
+        QTest::addColumn<bool>("above");
+        QTest::newRow("the downloads folder is a link") << false;
+        QTest::newRow("a folder above the data folder is a link") << true;
+    }
     void aBadFileGoesAlsoBehindALink()
     {
+        QFETCH(bool, above);
         const auto junction = [](const QString &link, const QString &to) {
             return QProcess::execute(QStringLiteral("cmd"), {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"), QDir::toNativeSeparators(link), QDir::toNativeSeparators(to)}) == 0;
         };
@@ -502,11 +509,11 @@ private slots:
         r.channel = testChannel();
         FakeNetwork network(url, QByteArray(100, 'b'));
         QTemporaryDir place, elsewhere;
-        const QString link = place.filePath(QStringLiteral("link")), data = link + QStringLiteral("/data");        // the link is above the data folder
-        QVERIFY(junction(link, elsewhere.path()));
-        const QString there = elsewhere.filePath(QStringLiteral("data/downloads")), old = there + QStringLiteral("/icesuite-old-%1.exe").arg(QString(32, u'a')),
+        const QString link = place.filePath(QStringLiteral("link")), data = above ? link + QStringLiteral("/data") : place.path();
+        const QString there = elsewhere.filePath(QStringLiteral("data/downloads")), made = above ? link : place.filePath(QStringLiteral("downloads")), old = there + QStringLiteral("/icesuite-old-%1.exe").arg(QString(32, u'a')),
                       mine = there + QStringLiteral("/setup.exe");
         QVERIFY(QDir().mkpath(there));
+        QVERIFY(junction(made, above ? elsewhere.path() : there));
         for (const QString &name : {old, mine}) {
             QFile f(name);
             QVERIFY(f.open(QIODevice::WriteOnly) && f.write("x") == 1 && f.setFileTime(QDateTime::currentDateTime().addDays(-30), QFileDevice::FileModificationTime));
@@ -522,7 +529,7 @@ private slots:
         work.discard(path);
         QVERIFY(!QFile::exists(path));
         QVERIFY(QFile::exists(old));                     // tidying up by age is another matter: never through a link
-        QVERIFY(QDir().rmdir(link));
+        QVERIFY(QDir().rmdir(made));
     }
 
     void downloadsAreKeptUntilTheyAreDiscarded()

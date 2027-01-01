@@ -4,7 +4,16 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 
+#include <algorithm>
+#include <chrono>
 #include <memory>
+
+#ifdef Q_OS_WIN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
 
 namespace icesuite {
 
@@ -15,12 +24,21 @@ QString problemOf(const QNetworkReply *reply)
 {
     return reply->url().isLocalFile() ? FeedClient::tr("the file can't be read") : reply->errorString();
 }
+// Goes on while the PC sleeps, and nobody can set it.
+qint64 sinceTheStart()
+{
+#ifdef Q_OS_WIN
+    return qint64(GetTickCount64());
+#else
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+}
 constexpr qint64 kOldAfterSeconds = 60 * 60, kClockMayDrift = 5 * 60;
 constexpr qint64 kMaxDocumentBytes = 4 * 1024 * 1024;  // a feed or index is a few KB; refuse anything absurd
 }
 
 FeedClient::FeedClient(QNetworkAccessManager *nam, const Channel &channel, QObject *parent)
-    : QObject(parent), m_nam(nam), m_channel(channel)
+    : QObject(parent), m_nam(nam), m_channel(channel), m_steady(sinceTheStart)
 {
 }
 
@@ -35,9 +53,11 @@ void FeedClient::setChannelRoot(const QUrl &root)
 bool FeedClient::isOld() const
 {
     if (m_index.apps.isEmpty()) return false;              // there is no list
-    const qint64 age = m_loadedAt.secsTo(now());
-    return m_old || age >= kOldAfterSeconds || age < -kClockMayDrift;          // a clock that was put back can't say how old it is
+    // A clock that was put back behind the list's arrival can't be right
+    return m_old || ageInSeconds() >= kOldAfterSeconds || m_loadedAt.secsTo(now()) < -kClockMayDrift;
 }
+
+qint64 FeedClient::ageInSeconds() const { return std::max(m_loadedAt.secsTo(now()), (m_steady() - m_loadedAtSteady) / 1000); }
 
 void FeedClient::fail(const QString &message)
 {
@@ -132,6 +152,7 @@ void FeedClient::onIndex(QNetworkReply *reply, const QByteArray &body)
     }
     m_index = parsed.value;
     m_loadedAt = now();
+    m_loadedAtSteady = m_steady();
     m_feeds.clear();
     m_old = false;
     emit indexLoaded();

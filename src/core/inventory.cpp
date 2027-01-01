@@ -1,6 +1,8 @@
 #include "inventory.h"
 #include "version.h"
 
+#include <algorithm>
+
 #ifdef Q_OS_WIN
 #  ifndef NOMINMAX
 #    define NOMINMAX
@@ -31,6 +33,12 @@ QString oneLine(const QString &text, int most)
         if (line.size() > 4 * most) break;                 // the rest can't be shown anyway
     }
     line = line.simplified();
+    // Letters and signs that look like nothing at all. A line of only those would be an empty name.
+    const auto seen = [](QChar c) {
+        static const QString blanks = QStringLiteral("\u115f\u1160\u2800\u3164\uffa0");
+        return !c.isSpace() && !c.isMark() && !blanks.contains(c);
+    };
+    if (std::none_of(line.cbegin(), line.cend(), seen)) return {};
     if (line.size() <= most) return line;
     line.truncate(most - 1);
     if (line.back().isHighSurrogate()) line.chop(1);

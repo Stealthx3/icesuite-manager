@@ -307,6 +307,29 @@ private slots:
     }
 #endif
 
+#ifdef Q_OS_WIN
+    void anotherNameOfAFileInPlaceOfThePartIsNotWrittenTo()
+    {
+        HttpServer srv;
+        const QByteArray body = payload(5000);
+        srv.route("/a.exe", [&](const HttpRequest &r, QTcpSocket *s) { HttpServer::sendBody(r, s, body); });
+        QTemporaryDir dir;
+        const QString other = dir.filePath(QStringLiteral("other.txt")), part = dir.filePath(QStringLiteral("installer.exe.partial"));
+        QFile f(other);
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.write(body.left(7)) == 7);
+        f.close();
+        QVERIFY(CreateHardLinkW(reinterpret_cast<const wchar_t *>(QDir::toNativeSeparators(part).utf16()), reinterpret_cast<const wchar_t *>(QDir::toNativeSeparators(other).utf16()), nullptr));
+        QNetworkAccessManager nam;
+        const Run r = download(nam, loopback(), QUrl(QString::fromLatin1(srv.base() + "/a.exe")), body.size(), dir.path());
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), body.left(7));
+        QFile got(r.path);
+        QVERIFY(got.open(QIODevice::ReadOnly));
+        QCOMPARE(got.readAll(), body);
+    }
+#endif
+
     void refusesUnsafeNames()
     {
         QTemporaryDir dir;

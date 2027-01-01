@@ -17,7 +17,7 @@ const kept = () => (fs.existsSync(`${dir}/kept`) ? fs.readFileSync(`${dir}/kept`
 fs.appendFileSync(`${dir}/calls`, line + '\n')
 const boot = Number(fs.readFileSync(`${dir}/boot`, 'utf8'))
 if (env.LOST && line.includes(env.LOST)) fs.rmSync(`${dir}/kept`, { force: true })
-if (env.SLOW && line.includes(env.SLOW)) { wait(2000); fs.appendFileSync(`${dir}/calls`, 'begin.ps1 ended\n') }
+if (env.SLOW && line.includes(env.SLOW)) { wait(2000); fs.appendFileSync(`${dir}/calls`, `${env.SLOW} ended\n`) }
 if (env.HANG && line.includes(env.HANG)) { fs.writeFileSync(`${dir}/hung`, String(process.pid)); wait(120000) }
 if (env.MISSED && line.includes(env.MISSED)) process.exit(3)
 const fails = env.FAIL && line.includes(env.FAIL)
@@ -25,6 +25,9 @@ if (verb === 'visit') {
   const results = option('--results'), token = option('--token')
   fs.mkdirSync(results, { recursive: true })
   const end = (text, code) => { fs.writeFileSync(`${results}/visit.log`, `visit: ${text}\n`); process.exit(code) }
+  if (env.QUEUE && line.includes(env.QUEUE)) {
+    fs.writeFileSync(`${results}/visit.log`, 'visit: waiting: somebody has the guest\n'); fs.writeFileSync(`${dir}/hung`, String(process.pid)); wait(20000)
+  }
   if (env.NOTURN) end('no turn in time: somebody has the guest; nothing was started, exit 75', 75)
   if (token && token !== kept()) end('no guest is kept with this token any more; nothing was started, exit 1', 1)
   if (!token && kept()) end('no turn in time: the guest is kept; nothing was started, exit 75', 75)
@@ -63,15 +66,15 @@ run() { # run NAME ARGS...: the script with the made-up guest NAME; its exit cod
 }
 guest() { mkdir -p "$t/$1"; echo 1 > "$t/$1/boot"; : > "$t/$1/calls"; }
 go() { guest "$1"; run "$1" "$t/lab-kit.zip" "$t/$1/out" "${@:2}"; }
-start() { # start NAME ARGS...: the same in the background, as its own session; its number in $pid
-  guest "$1"
-  FAKE="$t/$1" XDG_STATE_HOME="$t/state" ICESUITE_LAB="$t/lab" PATH="$t/bin:$PATH" setsid bash -c 'trap - INT; exec bash scripts/lab-visit.sh "$@"' _ "$t/lab-kit.zip" "$t/$1/out" "${@:2}" > "$t/$1/log" 2>&1 & pid=$!
+launch() { # launch NAME ARGS...: like run, in the background, as its own session; its number in $pid. Bash starts what is in the background with INT ignored
+  FAKE="$t/$1" XDG_STATE_HOME="$t/state" ICESUITE_LAB="$t/lab" PATH="$t/bin:$PATH" setsid env --default-signal=INT bash scripts/lab-visit.sh "${@:2}" >> "$t/$1/log" 2>&1 & pid=$!
 }
+start() { guest "$1"; launch "$1" "$t/lab-kit.zip" "$t/$1/out" "${@:2}"; }
 until_there() { for _ in $(seq 300); do [[ -e $1 ]] && return; /usr/bin/sleep 0.1; done; echo "FAIL never there: $1"; bad=1; }
 {
 go all
 check "all parts pass" '[[ $code == 0 ]]'
-check "first visit keeps the guest" '[[ $(grep "^visit" <<< "$calls" | head -1) == "visit --as IceSuiteManager --keep IceSuiteManager"* ]]'
+check "first visit keeps the guest" '[[ $(grep "^visit" <<< "$calls" | head -1) == "visit --as IceSuiteManager "*"begin --keep IceSuiteManager "* ]]'
 check "the last visit takes it over with the token, and ends it" '[[ $(grep "^visit" <<< "$calls" | tail -1) == *end.ps1*"--token abc123def456"* && ! -e $t/all/kept ]]'
 check "power is cut four times, only on the lab guest" '[[ $(grep -c "^virsh -q -c qemu:///system reset lab-icesuite-lab-win11dev$" <<< "$calls") == 4 && $(grep -c ^virsh <<< "$calls") == 4 ]]'
 check "before each cut: prepared, Windows quiet, flushed" '[[ $(grep -oE "^virsh|Part (quiet|flush)|Part prepare -Case power" <<< "$calls" | tr "\n" ,) == "$(printf "Part prepare -Case power,Part quiet,Part flush,virsh,%.0s" 1 2 3 4)" ]]'
@@ -122,6 +125,9 @@ check "unless that is allowed" '[[ $code == 0 ]] && grep -q "cold-20270101: disk
 # sign-in
 SIGNIN=off go signin normal
 check "automatic sign-in turned on for the visit goes off again, before the last visit" '[[ $code == 0 && $(grep -oE "^autologon (on|off)|end.ps1" <<< "$calls" | tr "\n" ,) == "autologon on,autologon off,end.ps1," ]]'
+check "the last visit isn't told to turn it off once that has worked" '! grep -q "automatic-sign-in-was-off" <<< "$calls" && [[ ! -e $t/signin/out/automatic-sign-in-was-off ]]'
+FAIL="autologon off" SIGNIN=off go signinstays normal
+check "but it is when that failed" 'grep -q "end.ps1" <<< "$calls" && grep "end.ps1" <<< "$calls" | grep -q -- "--put $t/signinstays/out/automatic-sign-in-was-off"'
 
 # wrong use
 go twice normal normal
@@ -149,6 +155,27 @@ SLOW=begin.ps1 start int normal
 until grep -q begin.ps1 "$t/int/calls"; do /usr/bin/sleep 0.1; done
 kill -TERM "$pid"; wait "$pid"; code=$?
 check "a signal during the first visit, which goes on to its end, still cleans up" '[[ $code == 1 ]] && grep -q "begin.ps1 ended" "$t/int/calls" && grep -q end.ps1 "$t/int/calls" && ! grep -q "Part normal" "$t/int/calls"'
+SLOW=end.ps1 start late normal
+until grep -q end.ps1 "$t/late/calls"; do /usr/bin/sleep 0.1; done
+kill -TERM "$pid"; wait "$pid"; code=$?
+check "a signal during the last visit, which has its turn, doesn't end it" '[[ $code == 0 ]] && grep -q "end.ps1 ended" "$t/late/calls"'
+# while a visit waits for its turn, a signal ends the wait
+QUEUE=begin.ps1 start queued normal
+until_there "$t/queued/hung"; /usr/bin/sleep 0.5; kill -INT "$pid"; /usr/bin/sleep 3
+check "Ctrl+C ends the first visit's wait for a turn" '! kill -0 "$(cat "$t/queued/hung")" 2>/dev/null && ! kill -0 "$pid" 2>/dev/null'
+wait "$pid"; code=$?
+check "then nothing else runs, and nothing is left" '[[ $code == 1 ]] && ! grep -qE "^(desktop|ssh|virsh)|end.ps1" "$t/queued/calls" && ! grep -q "MAY BE LEFT" "$t/queued/log"'
+FAIL=end.ps1 go queuedend normal
+: > "$t/queuedend/calls"; QUEUE=end.ps1 launch queuedend --clean-up "$t/queuedend/out"
+until_there "$t/queuedend/hung"; /usr/bin/sleep 0.5; kill -INT "$pid"; /usr/bin/sleep 3
+check "Ctrl+C ends the clean-up's wait too" '! kill -0 "$(cat "$t/queuedend/hung")" 2>/dev/null && ! kill -0 "$pid" 2>/dev/null'
+wait "$pid"; code=$?
+check "and what may be left is said, with the process to end had the script been killed" '[[ $code == 1 ]] && [[ $(grep -c "MAY BE LEFT" "$t/queuedend/log") == 2 ]] && grep -q -- "kill -TERM -- -$(cat "$t/queuedend/hung")" "$t/queuedend/log"'
+HANG=begin.ps1 start killedfirst normal
+until_there "$t/killedfirst/hung"; kill -KILL "$pid"; wait "$pid" 2>/dev/null; /usr/bin/sleep 2; : > "$t/killedfirst/calls"
+run killedfirst --clean-up "$t/killedfirst/out"
+check "--clean-up is refused at once while the killed script's first visit still runs" '[[ $code == 2 && -z $calls && ! -e $t/killedfirst/out/clean-up-1 ]] && grep -q "still runs.*$(cat "$t/killedfirst/hung")" "$t/killedfirst/log"'
+kill -KILL "$(cat "$t/killedfirst/hung")"
 HANG="Part normal" start midpart normal others
 until_there "$t/midpart/hung"; /usr/bin/sleep 0.5; kill -TERM "$pid"; wait "$pid"; code=$?
 check "a signal in a part ends its steps at once, then cleans up" '[[ $code == 1 ]] && ! kill -0 "$(cat "$t/midpart/hung")" 2>/dev/null && grep -q "end.ps1.*--token" "$t/midpart/calls" && ! grep -q "Part others" "$t/midpart/calls"'

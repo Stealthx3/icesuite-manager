@@ -28,6 +28,9 @@ uri=$(sed -n 's/^WIN_URI=\([a-z:/]*\).*/\1/p' "$lab/windows/win11-dev.env")
 [[ -n $uri ]] || { echo "can't tell where the guest is" >&2; exit 2; }
 if [[ -n $only_clean ]]; then
   [[ -f $visit/lab-visit.log ]] || { echo "$visit is not the folder of a visit" >&2; exit 2; }
+  # A killed script's `win visit` goes on without it. Until the first one has ended, there is no token, and nothing to clean up with.
+  running=$(ps -ww -eo sid=,args= | awk -v with="--results $visit/" 'index($0, with) && !/awk -v with/ { print $1; exit }')
+  [[ -z $running ]] || { echo "a visit of that folder still runs (process $running): repeat this when it has ended. Only while it waits for its turn (the last line of its visit.log says so) it can be ended: kill -TERM -- -$running" >&2; exit 2; }
   n=1; while [[ -e $visit/clean-up-$n ]]; do n=$((n + 1)); done; results=$visit/clean-up-$n
 else
   [[ ! -e $visit ]] || { echo "$visit exists already" >&2; exit 2; }
@@ -50,7 +53,24 @@ read -r held <&"$answer"; exec {answer}<&-
 [[ ${held:-} == held ]] || { echo "another lab-visit.sh is running" >&2; exit 2; }
 
 win_quick() { timeout -k 5 60 node "$lab/bin/labkit.mjs" win "$@" </dev/null; }      # a guest that goes down mid-call would hang it
-win_whole() { setsid -w node "$lab/bin/labkit.mjs" win "$@" </dev/null; }             # Ctrl+C and a closed terminal don't reach it
+asked=''
+win_visit() { # win_visit RESULTS OPTIONS...: a whole `win visit`. Ctrl+C ends it only while it waits for its turn; $asked: somebody tried
+  local pid rc said='' log=$1/visit.log
+  asked=''; trap 'asked=1' INT TERM HUP             # not ignored: the visit would inherit that, and couldn't be ended at all
+  setsid node "$lab/bin/labkit.mjs" win visit --as "$me" --results "$@" </dev/null & pid=$!      # a session of its own, so $pid is its group too
+  while kill -0 "$pid" 2>/dev/null; do
+    if tail -n 1 "$log" 2>/dev/null | grep -qE '^visit: (waiting: |.*: waiting again$)'; then
+      if [[ -z $said ]]; then said=1; say "waiting for a turn. Ctrl+C ends the wait; should this script be killed: kill -TERM -- -$pid"; fi
+      if [[ -n $asked ]]; then
+        say "ending the wait"; kill -TERM -- "-$pid" 2>/dev/null
+        while pgrep -g "$pid" >/dev/null; do sleep 1; done      # had it just got its turn, it shuts the guest down first
+      fi
+    fi
+    sleep 1
+  done
+  wait "$pid"; rc=$?
+  return "$rc"
+}
 
 # The guest has no snapshot. The coordinating session has a cold copy of it made before the visit; here only: is there a
 # finished one? Whether the guest was used since then, the list can't say.
@@ -182,15 +202,17 @@ sign_in() { # Windows has to sign in by itself, because it is started several ti
 
 kept=''
 last_visit() { # takes the guest over by its token; one that isn't kept any more is waited for like by anyone else
-  local with=(--as "$me" --results "$results/end" --put "$here/lab/guest.ps1" --setup "$here/lab/end.ps1")
+  local with=("$results/end" --put "$here/lab/guest.ps1" --setup "$here/lab/end.ps1")
+  if [[ -e $signin_note ]]; then with+=(--put "$signin_note"); fi      # without it the clean-up leaves automatic sign-in alone
   if [[ -n $token ]]; then
-    win_whole visit "${with[@]}" --token "$token" --wait 5 && return
+    win_visit "${with[@]}" --token "$token" --wait 5 && return
     grep -q '^visit: no guest is kept with this token any more' "$results/end/visit.log" 2>/dev/null || return 1
+    [[ -z $asked ]] || return 1
     say "the guest isn't kept for this visit any more. What the visit made may still be in it: waiting for a turn, up to 2 hours"
   fi
-  win_whole visit "${with[@]}" --wait 120
+  win_visit "${with[@]}" --wait 120
 }
-finish() { # whatever happened: results home, everything removed, guest off. Nothing interrupts it
+finish() { # whatever happened: results home, everything removed, guest off. Nothing interrupts it, except a wait for a turn
   trap - EXIT; trap '' INT TERM HUP
   local passes fails f="$results/end/results/results.txt" compared="$results/end/results/comparison.txt" ended=1
   stop_steps
@@ -200,9 +222,10 @@ finish() { # whatever happened: results home, everything removed, guest off. Not
         say "Windows after $cuts power cuts:"; must ssh_part after-cuts
         say "the toolchains (win check):"; must step 1800 check
       fi
-      if [[ -e $signin_note ]]; then must step 180 autologon off; fi      # the last visit looks again
+      if [[ -e $signin_note ]]; then must step 180 autologon off && rm -f "$signin_note"; fi      # else the last visit does it
     fi
     last_visit || { say "FAILED: the last visit"; failed=1; ended=''; }
+    trap '' INT TERM HUP
     win_quick status | tee -a "$results/lab-visit.log"
   fi
   if [[ -f $f ]]; then
@@ -238,9 +261,8 @@ say "script: commit ${own_commit:-unknown}$(git -C "$here" diff --quiet HEAD -- 
 if [[ $kit_commit != "$own_commit" ]]; then say "WARNING: kit and script are not from the same commit"; fi
 say "cold copy of the guest: $copy"
 say "if this script is killed, the guest stays on with the test accounts in it; then: $self --clean-up $visit"
-interrupted_early=''
-trap 'failed=1; interrupted_early=1' INT TERM HUP          # the first visit runs to its end, or nobody would know what it left
-if win_whole visit --as "$me" --keep "$me" --results "$results/begin" --put "$kit" --put "$here/lab/guest.ps1" --setup "$here/lab/begin.ps1"; then
+# once it has its turn, the first visit runs to its end, or nobody would know what it left
+if win_visit "$results/begin" --keep "$me" --put "$kit" --put "$here/lab/guest.ps1" --setup "$here/lab/begin.ps1"; then
   if read_token; then kept=1; else say "FAILED: the first visit gave no token"; failed=1; what_may_be_left; exit 1; fi
 else
   say "FAILED: the first visit"; failed=1
@@ -250,6 +272,6 @@ else
   exit 1
 fi
 trap 'failed=1; exit 1' INT TERM HUP
-[[ -z $interrupted_early ]] || exit 1
+[[ -z $asked ]] || { failed=1; exit 1; }
 sign_in || exit 1
 for p in "${parts[@]}"; do say "== $p"; still_ours; "part_$p"; done

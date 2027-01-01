@@ -105,6 +105,7 @@ private slots:
         w.window->resize(900, 700);                      // so that messages and rows are all in sight
         QTRY_COMPARE(w.label(QStringLiteral("action-") + kApp), QStringLiteral("Install"));
         QVERIFY(!w.button(QStringLiteral("remove-") + kApp));
+        QVERIFY2(!w.button(QStringLiteral("note-") + kApp), qPrintable(w.label(QStringLiteral("note-") + kApp)));      // no "Loading…" any more
         QVERIFY(w.click(QStringLiteral("action-") + kApp));
         QTRY_VERIFY(w.button(choice(Choice::Start)));
         QVERIFY(w.work.calls().isEmpty());

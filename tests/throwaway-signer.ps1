@@ -1,5 +1,6 @@
 # Made-up certificates for tst_verifier: an authority, signers, their lists of withdrawn certificates, and signed copies of a program.
-# The private keys are made here and gone when this ends; only public parts and the signed programs are written to -Out.
+# The private keys are made here. They pass briefly through this runner's own key store, because Windows signs only from there, and are gone
+# when this ends. Nothing is uploaded; only public parts and the signed programs are written to -Out.
 # Changes this PC's certificate lists (the test undoes it with -Undo), so only for a runner that is thrown away.
 param([string]$Out, [string]$Base, [string]$Program, [switch]$Undo)
 $ErrorActionPreference = "Stop"

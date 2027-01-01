@@ -11,13 +11,43 @@ still holds a recent answer. The question is what the manager does when there is
 
 - `verify()` asks only after everything else was right: size, checksum, signature, publisher. So a file that is refused anyway asks nobody.
 - **Withdrawn is withdrawn**, also when that happened after the file was signed. Windows' documentation lets a file with a timestamp from before
-  that date pass (not measured). We don't: a new build costs us little.
+  that date pass (not measured). We don't. What that can cost is under "A certificate we share".
 - The signer and everyone above it are asked about, except the root, which nobody can withdraw. A certificate that names no address to ask
   counts as "no answer".
 - **Not tested:** that a root certificate added by the user counts for nothing for all users. On the test runner Windows itself ignores one
   that is written past its own question, so there was none to refuse. It has to be tried before installs for all users are built.
 - **Not asked about:** the certificate of the timestamp. And a test with a signer whose certificate has run out, with a timestamp from
   before, is still missing; it has to come before the first publisher is pinned.
+
+- **"Try again" asks again.** Windows remembers for a while that there was no answer, and then asks nobody. So without an answer the manager
+  asks once more past that memory, within the same 10 seconds.
+
+## A certificate we share
+
+SignPath signs every project with the same certificate, its own. So if another project misuses it and it is withdrawn:
+
+- No installer signed with it starts any more, whoever's it is: no install, no update, and no repair. That is all our apps at once.
+- Apps that are installed already keep running, and can still be removed.
+- It lasts until SignPath has a new certificate and we have built, signed and published every app again with it. If the pin
+  names the certificate's key or issuer, a new manager is needed, too, and the old one can't install it: people download it by hand.
+
+**What we'd do:** say so on the download page, publish again once there is a new certificate, and not loosen the rule in between. Somebody who has
+the stolen key can sign whatever they like, and nobody can tell it from ours. The way out is the signed app list: it names the exact file,
+so the owner could then decide to let it vouch where the certificate can't.
+
+**For the owner, with the decision about SignPath:** is this risk acceptable? To ask SignPath: is the certificate shared between
+projects, and how fast is a new one there?
+
+## What others learn when we ask
+
+Only when a signed file passed every other check, so not today: no publisher is pinned.
+
+- **The certificate authority** sees the PC's internet address and the time. If it is asked about one certificate (OCSP), it also sees which one. If
+  its whole list is fetched, only which list. The certificate is the publisher's, so it says "somebody here installs something from them", not which app.
+- **The network in between** can usually see the same, because these questions mostly go over plain HTTP. The answers are signed, so it can't change them.
+- **We** learn nothing, and the manager adds nothing about the person to the question. Windows asks, as it does for other programs.
+
+That belongs in the privacy text of the first version with signed apps.
 
 ## What others do
 
@@ -73,6 +103,6 @@ lists seen in the measurement ran for 8 days and for 3 months. Answers are signe
 - For all users, use the computer's certificate lists, not the user's, so a root certificate added by the user counts
   for nothing.
 - Wait at most 10 seconds for an answer in total. Windows' default is up to 15 seconds per address.
-- The warning says what to do, not what a certificate is: "The safety check for this app couldn't be completed. This
-  network may be blocking it. Try again on another network, or later." The preselected button is **Not now**; the other
+- The warning says what to do, not what a certificate is: "The safety check for this app couldn't be completed. Is your PC's
+  date right? If it is, this network may be blocking the check: try again on another network, or later." The preselected button is **Not now**; the other
   is **Install anyway**.

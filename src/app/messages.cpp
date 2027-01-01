@@ -109,7 +109,7 @@ Message textFor(const Refused &no, const Situation &at)
     case Refusal::FolderFailed: return say(tr("The installer of %1 couldn't be prepared on this PC. Is there enough free space? Nothing was started.").arg(n), {Choice::TryAgain});
     case Refusal::CheckFailed: return say(tr("The downloaded file for %1 isn't what the channel promises, so it wasn't started.").arg(n), {Choice::TryAgain});
     case Refusal::SignatureWithdrawn: return say(tr("The signature of the installer of %1 was withdrawn, so it can't be trusted any more. It wasn't started.").arg(n));
-    case Refusal::CheckNotCompleted: return say(tr("The safety check for %1 couldn't be completed, so it wasn't started. This network may be blocking the check. Try again on another network, or later.").arg(n), {Choice::TryAgain});
+    case Refusal::CheckNotCompleted: return say(tr("The safety check for %1 couldn't be completed, so it wasn't started. Is your PC's date right? If it is, this network may be blocking the check: try again on another network, or later.").arg(n), {Choice::TryAgain});
     case Refusal::WrongApp: return say(tr("The downloaded file isn't the installer of %1, so it wasn't started.").arg(n), {Choice::TryAgain});
     case Refusal::WrongVersion: return say(tr("The downloaded installer of %1 has another version than the channel says, so it wasn't started.").arg(n), {Choice::TryAgain});
     case Refusal::Changed: return say(tr("Something about %1 changed meanwhile. Nothing was started.").arg(n), {Choice::TryAgain});
